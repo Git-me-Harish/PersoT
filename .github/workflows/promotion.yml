@@ -1,0 +1,23 @@
+﻿name: Promotion source
+on:
+  pull_request:
+    branches: [main, staging, testing]
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+permissions: {}
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check source branch
+        env:
+          BASE: ${{ github.base_ref }}
+          HEAD: ${{ github.head_ref }}
+          SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+        shell: bash
+        run: |
+          case "$BASE" in
+            main) [[ "$SAME_REPO" == true && "$HEAD" == staging ]] ;;
+            staging) [[ "$SAME_REPO" == true && "$HEAD" == testing ]] ;;
+            testing) [[ "$HEAD" != staging && "$HEAD" != main ]] ;;
+            *) exit 1 ;;
+          esac
