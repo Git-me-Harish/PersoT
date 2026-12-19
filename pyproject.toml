@@ -1,0 +1,10 @@
+[project]
+name = "persot"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "anthropic>=2.23.0",
+    "cedarpy>=4.12.2",
+    "mcp>=2.4.0",
+    "temporalio>=1.38.0",
+]
