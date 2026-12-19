@@ -25,8 +25,14 @@ The specification estimates six phases over about 28 weeks for one builder. The 
 
 Start each feature or agent branch at current testing. Open its PR against testing. Promote testing to staging by reviewed PR, run integration, orchestration and scenario evaluations on the candidate SHA, then promote staging to main by reviewed PR with deploy and rollback evidence. Resolve release defects through testing and promote again. Use merge commits for promotions so the branches retain common history.
 
-The promotion-source workflow checks PR direction and repository identity. GitHub returned HTTP 403 for branch protection on this private repository under its current plan. Until the owner enables protection, direct pushes and merges with failed checks remain technically possible. Task G02 tracks requiring PRs, the promotion check, stale-review dismissal and enforcement for administrators. Confirm a reviewer is available for mandatory peer approval. The owner chooses any change to billing or visibility.
+GitHub protects main and staging, including for admins. Each promotion requires one approving review and the GitHub Actions source check. New commits dismiss stale reviews. Force pushes and branch deletion are disabled.
 
 ## Definition of done
 
 Use the feature checklist in the specification. A PR identifies task and requirement IDs, records verification of failure paths, and links the evidence needed for its phase gate. Keep credentials, private screenshots and personal task payloads out of review artifacts.
+
+## Runtime compatibility
+
+Install uv and run `uv run --locked python evals/runtime_compatibility.py` with Python 3.12. The check evaluates a Cedar rule, discovers an in-process MCP server, and starts an ephemeral Temporal development server for a workflow round trip. The first Temporal run downloads its CLI.
+
+For account-specific verification, supply ANTHROPIC_API_KEY through your local environment and append `--models claude-opus-5-5 claude-sonnet-5-5 claude-haiku-5-5`. This calls model metadata endpoints. CI uses the credential-free checks.
