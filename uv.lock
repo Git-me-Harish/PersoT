@@ -522,6 +522,7 @@ version = "0.1.0"
 source = { editable = "services/gateway" }
 dependencies = [
     { name = "cedarpy" },
+    { name = "httpx2" },
     { name = "mcp" },
     { name = "pydantic" },
 ]
@@ -529,6 +530,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "cedarpy", specifier = ">=4.12.2,<5" },
+    { name = "httpx2", specifier = ">=2.18,<3" },
     { name = "mcp", specifier = ">=2.4,<3" },
     { name = "pydantic", specifier = ">=2,<3" },
 ]
