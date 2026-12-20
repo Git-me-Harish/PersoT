@@ -64,3 +64,20 @@ From the repository root, run `pnpm install --frozen-lockfile` and `pnpm run con
 The Temporal workflow `orbit.plan.v1` takes a typed task, workflow limits and per-call reservations. Its registered planner activity receives those bounds and may return a clarification request or a validated plan. The result includes the reserved usage. Tool dispatch and task completion occur in later stages.
 
 Run `uv run --locked python evals/planning_recovery.py` to exercise this stage without provider credentials. The eval kills its worker process at a pending question, confirms the process exited, sends answers while it is offline, then starts a fresh worker. An invocation log shared across both workers verifies that the completed planner activity ran once. It also exercises a budget denial before any activity runs.
+
+### Local task API
+
+Run `uv run --locked python evals/task_intake.py` for a self-contained intake check. It exercises FastAPI against a temporary Temporal server with a credential-free fixture planner.
+
+To serve the API against a running Temporal instance, use `uv run --locked uvicorn orbit_api.app:create_app --factory --host 127.0.0.1`. The development endpoint is loopback-only by deployment convention and has no authentication. The API uses `ORBIT_TEMPORAL_ADDRESS` (default `localhost:7233`) and queues planning on `orbit-planning`. A worker with the planning workflow and planner activity registered must poll that queue for planning to advance.
+
+Submit a task in PowerShell:
+
+```powershell
+$key = [guid]::NewGuid().ToString()
+$body = @{ text = 'Find available seats'; acceptance_criteria = @('List seat IDs') } | ConvertTo-Json
+$receipt = Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/v1/tasks -Headers @{'Idempotency-Key'=$key} -ContentType application/json -Body $body
+Invoke-RestMethod "http://127.0.0.1:8000/v1/tasks/$($receipt.id)"
+```
+
+Reuse the same key and task on retry. Temporal retains the mapping for its workflow history retention period. A changed task with the same key returns HTTP 409. The lookup includes a Temporal run ID for inspecting its history. The `planned` state means the planner produced a validated plan. Tool execution and task acceptance are subsequent stages. Development intake assigns zero provider tokens and zero provider cost.

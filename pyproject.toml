@@ -6,6 +6,7 @@ dependencies = [
     "anthropic>=2.23.0",
     "cedarpy>=4.12.2",
     "mcp>=2.4.0",
+    "orbit-api",
     "orbit-kernel",
     "orbit-schemas",
     "orbit-workflows",
@@ -14,22 +15,24 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "httpx2>=2.18.1",
     "mypy>=2.5.0",
     "pytest>=9.2.0",
     "ruff>=0.17.8",
 ]
 
 [tool.uv.workspace]
-members = ["packages/schemas", "services/kernel", "services/workflows"]
+members = ["packages/schemas", "services/kernel", "services/workflows", "services/api"]
 
 [tool.uv.sources]
 orbit-schemas = { workspace = true }
 orbit-kernel = { workspace = true }
 orbit-workflows = { workspace = true }
+orbit-api = { workspace = true }
 
 [tool.mypy]
 strict = true
-files = ["services/workflows/orbit_workflows", "services/kernel/orbit_kernel", "packages/schemas/orbit_schemas", "packages/schemas/export_contracts.py", "tests", "evals"]
+files = ["services/api/orbit_api", "services/workflows/orbit_workflows", "services/kernel/orbit_kernel", "packages/schemas/orbit_schemas", "packages/schemas/export_contracts.py", "tests", "evals"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
