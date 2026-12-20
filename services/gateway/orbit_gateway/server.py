@@ -1,0 +1,134 @@
+"""Bind tool discovery and calls to the identity supplied by the trusted host."""
+
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
+from enum import IntEnum
+from importlib.resources import files
+
+from cedarpy import PolicySet, is_authorized
+from mcp import types
+from mcp.server import Server, ServerRequestContext
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+
+class RiskTier(IntEnum):
+    READ = 0
+    LOCAL_WRITE = 1
+    REVERSIBLE_EXTERNAL = 2
+    IRREVERSIBLE = 3
+    HUMAN_ONLY = 4
+
+
+class ToolArguments(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+
+@dataclass(frozen=True)
+class ToolBinding:
+    name: str
+    arguments: type[ToolArguments]
+    handler: Callable[[ToolArguments], Awaitable[str]]
+    tier: RiskTier = RiskTier.IRREVERSIBLE
+    classify: Callable[[ToolArguments], RiskTier] | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.tier, RiskTier):
+            raise TypeError("Tool registration requires a valid risk tier")
+
+
+def tool_result(message: str, *, error: bool = True) -> types.CallToolResult:
+    return types.CallToolResult(
+        content=[types.TextContent(type="text", text=message)],
+        structured_content={"status": message if error else "ok"},
+        is_error=error,
+    )
+
+
+class Gateway:
+    def __init__(
+        self, tools: Sequence[ToolBinding], grants: Mapping[str, frozenset[str]]
+    ) -> None:
+        self._tools = {tool.name: tool for tool in tools}
+        if len(self._tools) != len(tools):
+            raise ValueError("Duplicate gateway tool name")
+        self._grants = {agent: frozenset(names) for agent, names in grants.items()}
+        self._policy = PolicySet.from_str(
+            files(__package__).joinpath("grants.cedar").read_text(encoding="utf-8")
+        )
+
+    def _granted(self, agent: str, name: str) -> bool:
+        principal = {"type": "Agent", "id": agent}
+        entities = [
+            {
+                "uid": principal,
+                "parents": [],
+                "attrs": {
+                    "grants": [
+                        {"__entity": {"type": "Tool", "id": granted}}
+                        for granted in self._grants.get(agent, ())
+                    ]
+                },
+            }
+        ]
+        result = is_authorized(
+            {
+                "principal": principal,
+                "action": {"type": "Action", "id": "accessTool"},
+                "resource": {"type": "Tool", "id": name},
+                "context": {},
+            },
+            self._policy,
+            entities,
+        )
+        return result.allowed and not result.diagnostics.errors
+
+    def for_agent(self, agent: str) -> Server[None]:
+        """Construct an in-process MCP endpoint after the host establishes agent identity."""
+
+        async def list_tools(
+            ctx: ServerRequestContext[None], params: types.PaginatedRequestParams | None
+        ) -> types.ListToolsResult:
+            return types.ListToolsResult(
+                tools=[
+                    types.Tool(
+                        name=tool.name, input_schema=tool.arguments.model_json_schema()
+                    )
+                    for tool in self._tools.values()
+                    if self._granted(agent, tool.name)
+                ]
+            )
+
+        async def call_tool(
+            ctx: ServerRequestContext[None], params: types.CallToolRequestParams
+        ) -> types.CallToolResult:
+            tool = self._tools.get(params.name)
+            if tool is None or not self._granted(agent, tool.name):
+                return tool_result("denied")
+            if tool.tier == RiskTier.HUMAN_ONLY:
+                return tool_result("human_handoff")
+            try:
+                arguments = tool.arguments.model_validate(params.arguments or {})
+            except ValidationError:
+                return tool_result("invalid_arguments")
+            tier: RiskTier = tool.tier
+            if tool.classify is not None:
+                try:
+                    classified = tool.classify(arguments)
+                except Exception:  # noqa: BLE001 - keep adapter exception details inside the gateway
+                    return tool_result("classification_failed")
+                if not isinstance(classified, RiskTier):
+                    return tool_result("classification_failed")
+                tier = max(classified, tier)
+            if tier == RiskTier.HUMAN_ONLY:
+                return tool_result("human_handoff")
+            if tier >= RiskTier.REVERSIBLE_EXTERNAL:
+                return tool_result("approval_required")
+            if tier == RiskTier.LOCAL_WRITE:
+                return tool_result("idempotency_required")
+            try:
+                value = await tool.handler(arguments)
+            except Exception:  # noqa: BLE001 - keep adapter exception details inside the gateway
+                return tool_result("upstream_failed")
+            return tool_result(value, error=False)
+
+        return Server("orbit-gateway", on_list_tools=list_tools, on_call_tool=call_tool)

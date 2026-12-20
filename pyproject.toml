@@ -7,6 +7,7 @@ dependencies = [
     "cedarpy>=4.12.2",
     "mcp>=2.4.0",
     "orbit-api",
+    "orbit-gateway",
     "orbit-kernel",
     "orbit-schemas",
     "orbit-workflows",
@@ -22,17 +23,18 @@ dev = [
 ]
 
 [tool.uv.workspace]
-members = ["packages/schemas", "services/kernel", "services/workflows", "services/api"]
+members = ["packages/schemas", "services/kernel", "services/workflows", "services/api", "services/gateway"]
 
 [tool.uv.sources]
 orbit-schemas = { workspace = true }
 orbit-kernel = { workspace = true }
 orbit-workflows = { workspace = true }
 orbit-api = { workspace = true }
+orbit-gateway = { workspace = true }
 
 [tool.mypy]
 strict = true
-files = ["services/api/orbit_api", "services/workflows/orbit_workflows", "services/kernel/orbit_kernel", "packages/schemas/orbit_schemas", "packages/schemas/export_contracts.py", "tests", "evals"]
+files = ["services/gateway/orbit_gateway", "services/api/orbit_api", "services/workflows/orbit_workflows", "services/kernel/orbit_kernel", "packages/schemas/orbit_schemas", "packages/schemas/export_contracts.py", "tests", "evals"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

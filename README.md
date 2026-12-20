@@ -81,3 +81,9 @@ Invoke-RestMethod "http://127.0.0.1:8000/v1/tasks/$($receipt.id)"
 ```
 
 Reuse the same key and task on retry. Temporal retains the mapping for its workflow history retention period. A changed task with the same key returns HTTP 409. The lookup includes a Temporal run ID for inspecting its history. The `planned` state means the planner produced a validated plan. Tool execution and task acceptance are subsequent stages. Development intake assigns zero provider tokens and zero provider cost.
+
+### Tool gateway
+
+The in-process MCP gateway binds each endpoint to an agent identity supplied by the host. Cedar checks exact tool grants during discovery and again on every call. Registered handlers validate their arguments and can raise the risk tier for a particular operation. The declared tier sets a minimum.
+
+Read-only tools can execute. Local writes return `idempotency_required`, external writes return `approval_required`, and human-only operations return `human_handoff`. Approval consumption and the durable write executor are pending. Run `uv run --locked pytest -q tests/test_gateway.py` to exercise the MCP boundary with local handlers.
