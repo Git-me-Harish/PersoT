@@ -754,9 +754,20 @@ orbit/
 
 ## Roadmap
 
-v1 is planned as **six phases over about 28 weeks** for one focused builder, each ending in a gate that must pass before the next phase starts. Week counts are estimates to revise after P1.
+**Delivery goal: a deployable single-user v1 by 7 January 2027.** Count 19 December 2026, the project kickoff, as day 1 of 20 calendar days. The six phase gates, seven scenarios and v1 success criteria remain the release criteria.
 
-*Diagram: v1 ships in six gated phases over about 28 weeks (roadmap · 6 phases, 6 gates)*
+| Days (inclusive) | Work items | Evidence due |
+| --- | --- | --- |
+| 1–4 · Dec 19–22 | G01–G03, A01–A08 · runtime, contracts, gateway and approvals | From task submission to verified seat hold, including approval expiry, worker kill and duplicate-write recovery |
+| 5–7 · Dec 23–25 | B01–B04 · orchestration, memory, identity and notifications | Cited research report from child workflows, cancellation and budget tests, cross-channel approval race |
+| 8–10 · Dec 26–28 | C01–C04 · device control, mascot and mission control | Device takeover, input fencing, event reconnect and measured mascot latency |
+| 11–13 · Dec 29–31 | D01–D04 · booking, inbox, watchers, cancellation and intake | Scenario reports covering changed prices, manual handoff, duplicate triggers and same-channel replies |
+| 14–16 · Jan 1–3 | E01–E03 · skills, hooks, sandbox and operator controls | Scoped extension, isolated developer task, revocation and budget controls verified |
+| 17–20 · Jan 4–7 | F01–F03 · evaluation, staging and release | 50-scenario report, safety and chaos results, 20-agent load test, restore drill, reviewed release SHA |
+
+At the end of each day, Harish records completed IDs, evidence, open failures and the forecast for the next gate in the tracker. If a gate is at risk, report the specific missing evidence and forecast immediately. Promote through staging to main only on passing evidence. Report monthly availability over the observation period actually available.
+
+**Provider hold.** Use deterministic model fixtures for development and CI. Leave stored provider keys unused until Harish confirms funding and authorizes live checks. Record live-provider validation separately from fixture results.
 
 Each phase ships a thin vertical slice that works end to end, rather than finishing one layer at a time. The mascot arrives in P3, after the kernel, gateway and approvals are proven, because a visible agent that acts unsafely is worse than an invisible one.
 
