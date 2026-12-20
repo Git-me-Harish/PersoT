@@ -35,10 +35,29 @@ Use the feature checklist in the specification. A PR identifies task and require
 
 Install uv and run `uv run --locked python evals/runtime_compatibility.py` with Python 3.12. The check evaluates a Cedar rule, discovers an in-process MCP server, and starts an ephemeral Temporal development server for a workflow round trip. The first Temporal run downloads its CLI.
 
-For account-specific verification, supply ANTHROPIC_API_KEY through your local environment and append `--models claude-opus-5-5 claude-sonnet-5-5 claude-haiku-5-5`. This calls model metadata endpoints. CI uses the credential-free checks.
+### Development secrets
+
+PersoT uses Infisical Cloud for persistent development secrets. Create a Secret Manager project named **PersoT**, select the development environment (slug `dev`), and create these folders and entries.
+
+| Folder | Secret | Consumer |
+| --- | --- | --- |
+| `/models` | `ANTHROPIC_API_KEY` | Anthropic model metadata check |
+| `/database` | `ORBIT_DEV_DB_PASSWORD` | Local Postgres bootstrap |
+
+Install the [Infisical CLI](https://infisical.com/docs/cli/overview) and run the following in PowerShell from the repo root. Enter your project ID at the prompt. The model lookup prints only the returned model IDs. Run each command when you need its service.
+
+```powershell
+uv sync --locked
+infisical login
+$projectId = Read-Host 'Infisical project ID'
+infisical secrets-manager run --projectId=$projectId --env=dev --path=/models -- .\.venv\Scripts\python.exe -c "from anthropic import Anthropic; c = Anthropic(); print([c.models.retrieve(m).id for m in ('claude-opus-5-5','claude-sonnet-5-5','claude-haiku-5-5')])"
+infisical secrets-manager run --projectId=$projectId --env=dev --path=/database -- docker compose -f infra/compose/dev.yml up -d --wait
+```
+
+Keep each folder limited to the credentials its consumer needs. For an existing Postgres volume, store its current password or coordinate a password change in Postgres. PR checks generate disposable credentials. When deploying, give each service its own read-only machine identity scoped to the required environment and secrets. Agents access external services through the gateway.
 
 ## Development workspace
 
 From the repository root run `uv sync --locked`, then `uv run ruff check .`, `uv run mypy` and `uv run pytest -q`. The shared Python package in `packages/schemas` defines TaskSpec. API and workflow code can import it from `orbit_schemas`.
 
-For local Postgres with pgvector and NATS JetStream, set `ORBIT_DEV_DB_PASSWORD` to a local development secret and run `docker compose -f infra/compose/dev.yml up -d --wait`. The database uses this password when its volume is first created. Both services bind to loopback. Set `ORBIT_DEV_DB_PORT` or `ORBIT_DEV_NATS_PORT` if their default ports are occupied. Run `docker compose -f infra/compose/dev.yml down` to stop them and retain the data.
+The Compose command above starts Postgres with pgvector and NATS JetStream on loopback. Set `ORBIT_DEV_DB_PORT` or `ORBIT_DEV_NATS_PORT` if their default ports are occupied. To stop the services and retain the data, run the same Infisical-wrapped Compose command with `down` in place of `up -d --wait`.
