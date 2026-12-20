@@ -63,4 +63,4 @@ From the repository root, run `pnpm install --frozen-lockfile` and `pnpm run con
 
 The Temporal workflow `orbit.plan.v1` takes a typed task, workflow limits and per-call reservations. Its registered planner activity receives those bounds and may return a clarification request or a validated plan. The result includes the reserved usage. Tool dispatch and task completion occur in later stages.
 
-Run `uv run --locked python evals/planning_recovery.py` to exercise this stage without provider credentials. The eval stops the worker at a pending question, sends answers while it is offline, then starts a fresh worker and checks that the earlier activity ran once. It also exercises a budget denial before any activity runs.
+Run `uv run --locked python evals/planning_recovery.py` to exercise this stage without provider credentials. The eval kills its worker process at a pending question, confirms the process exited, sends answers while it is offline, then starts a fresh worker. An invocation log shared across both workers verifies that the completed planner activity ran once. It also exercises a budget denial before any activity runs.

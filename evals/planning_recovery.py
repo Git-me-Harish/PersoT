@@ -1,6 +1,9 @@
 """Exercise durable planning with a real Temporal service and a credential-free adapter."""
 
 import asyncio
+import multiprocessing
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from orbit_kernel.budgets import WorkflowBudget
@@ -8,7 +11,7 @@ from orbit_schemas import Plan, PlanStep, TaskSpec
 from orbit_schemas.decisions import AskUser, UpdatePlan
 from orbit_workflows.planning import PlannerRequest, PlanningInput, PlanningWorkflow
 from temporalio import activity
-from temporalio.client import WorkflowFailureError
+from temporalio.client import Client, WorkflowFailureError
 from temporalio.contrib.pydantic import pydantic_data_converter
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import WorkflowEnvironment
@@ -16,12 +19,14 @@ from temporalio.worker import Worker
 
 
 class FixturePlanner:
-    def __init__(self) -> None:
-        self.calls = 0
+    def __init__(self, call_log: Path) -> None:
+        self.call_log = call_log
 
     @activity.defn(name="orbit.planner.decide.v1")
     async def decide(self, request: PlannerRequest) -> str:
-        self.calls += 1
+        # An invocation recorded outside worker memory remains visible after a kill.
+        with self.call_log.open("a", encoding="ascii") as log:
+            log.write(f"{len(request.exchanges)}\n")
         if not request.exchanges:
             return AskUser(kind="ask_user", question="Which day?").model_dump_json()
         assert request.exchanges[0].answer == "Friday"
@@ -31,8 +36,22 @@ class FixturePlanner:
         return UpdatePlan(kind="update_plan", plan=plan).model_dump_json()
 
 
-async def verify() -> None:
-    planner = FixturePlanner()
+async def run_worker(target: str, queue: str, call_log: Path) -> None:
+    client = await Client.connect(target, data_converter=pydantic_data_converter)
+    await Worker(
+        client,
+        task_queue=queue,
+        workflows=[PlanningWorkflow],
+        activities=[FixturePlanner(call_log).decide],
+    ).run()
+
+
+def worker_process(target: str, queue: str, call_log: Path) -> None:
+    asyncio.run(run_worker(target, queue, call_log))
+
+
+async def verify(call_log: Path) -> None:
+    planner = FixturePlanner(call_log)
     queue = f"planning-{uuid4()}"
     inputs = PlanningInput(
         task=TaskSpec(
@@ -58,7 +77,12 @@ async def verify() -> None:
                 activities=[planner.decide],
             )
 
-        async with worker():
+        child = multiprocessing.get_context("spawn").Process(
+            target=worker_process,
+            args=(env.client.service_client.config.target_host, queue, call_log),
+        )
+        child.start()
+        try:
             handle = await env.client.start_workflow(
                 PlanningWorkflow.run, inputs, id=str(uuid4()), task_queue=queue
             )
@@ -67,7 +91,14 @@ async def verify() -> None:
                     question := await handle.query(PlanningWorkflow.pending_question)
                 ):
                     await asyncio.sleep(0.1)
-            assert planner.calls == 1 and question.number == 1
+            assert call_log.read_text().splitlines() == ["0"] and question.number == 1
+            assert child.is_alive()
+        finally:
+            if child.is_alive():
+                child.kill()
+            await asyncio.to_thread(child.join, 15)
+            assert child.exitcode is not None and child.exitcode != 0
+            child.close()
         # Temporal retains these signals even while no workflow worker is polling.
         await handle.signal(PlanningWorkflow.clarify, args=[99, "stale"])
         await handle.signal(PlanningWorkflow.clarify, args=[1, "Friday"])
@@ -76,7 +107,8 @@ async def verify() -> None:
             result = await handle.result()
             assert result.plan.steps[0].task == inputs.task
             assert result.reserved.steps == 2 and result.reserved.tokens == 8
-            assert result.reserved.cost_microusd == 6 and planner.calls == 2
+            assert result.reserved.cost_microusd == 6
+            assert call_log.read_text().splitlines() == ["0", "1"]
             blocked = inputs.model_copy(
                 update={"budget": inputs.budget.model_copy(update={"tokens": 3})}
             )
@@ -91,11 +123,14 @@ async def verify() -> None:
                 )
             else:
                 raise AssertionError("Over-budget plan executed")
-            assert planner.calls == 2
+            assert call_log.read_text().splitlines() == ["0", "1"]
     print(
-        "PASS planning resumed after worker replacement and rejected over-budget dispatch"
+        "PASS same planning run resumed after forced worker kill; no repeated planner call"
     )
 
 
 if __name__ == "__main__":
-    asyncio.run(asyncio.wait_for(verify(), timeout=240))
+    with TemporaryDirectory() as directory:
+        asyncio.run(
+            asyncio.wait_for(verify(Path(directory) / "calls.log"), timeout=240)
+        )
