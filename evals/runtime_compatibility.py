@@ -5,9 +5,9 @@ from uuid import uuid4
 
 from anthropic import AsyncAnthropic
 from cedarpy import is_authorized
+from compatibility_workflow import CompatibilityWorkflow
 from mcp import Client
 from mcp.server import MCPServer
-from compatibility_workflow import CompatibilityWorkflow
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
@@ -34,13 +34,15 @@ async def check_mcp() -> None:
 
 
 async def check_temporal() -> None:
-    async with await WorkflowEnvironment.start_local() as env:
-        async with Worker(env.client, task_queue="compatibility", workflows=[CompatibilityWorkflow]):
-            result = await env.client.execute_workflow(
-                CompatibilityWorkflow.run, "hello", id=str(uuid4()), task_queue="compatibility"
-            )
-            if result != "hello":
-                raise RuntimeError("Unexpected Temporal workflow result")
+    async with (
+        await WorkflowEnvironment.start_local() as env,
+        Worker(env.client, task_queue="compatibility", workflows=[CompatibilityWorkflow]),
+    ):
+        result = await env.client.execute_workflow(
+            CompatibilityWorkflow.run, "hello", id=str(uuid4()), task_queue="compatibility"
+        )
+        if result != "hello":
+            raise RuntimeError("Unexpected Temporal workflow result")
     print("PASS Temporal local workflow round trip")
 
 

@@ -1,7 +1,6 @@
 import pytest
-from pydantic import ValidationError
-
 from orbit_schemas import TaskSpec
+from pydantic import ValidationError
 
 
 def test_acceptance_criteria_survive_json_round_trip() -> None:
