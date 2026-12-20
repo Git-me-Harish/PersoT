@@ -18,6 +18,14 @@ jobs:
       - run: uv run --locked ruff check .
       - run: uv run --locked mypy
       - run: uv run --locked pytest -q
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --global pnpm@10.34.5
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run contracts:generate
+      - run: git diff --exit-code -- packages/schemas/generated
+      - run: pnpm run contracts:check
       - name: Check the development services
         shell: bash
         run: |

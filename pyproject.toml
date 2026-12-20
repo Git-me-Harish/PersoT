@@ -25,7 +25,7 @@ orbit-schemas = { workspace = true }
 
 [tool.mypy]
 strict = true
-files = ["packages/schemas/orbit_schemas", "tests", "evals"]
+files = ["packages/schemas/orbit_schemas", "packages/schemas/export_contracts.py", "tests", "evals"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

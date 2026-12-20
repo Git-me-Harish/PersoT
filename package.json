@@ -1,0 +1,13 @@
+{
+  "name": "persot-workspace",
+  "private": true,
+  "packageManager": "pnpm@10.34.5",
+  "scripts": {
+    "contracts:generate": "uv run --locked python packages/schemas/export_contracts.py && json2ts -i packages/schemas/generated/contracts.schema.json -o packages/schemas/generated/contracts.d.ts",
+    "contracts:check": "tsc -p packages/schemas/tsconfig.json"
+  },
+  "devDependencies": {
+    "json-schema-to-typescript": "^15.0.4",
+    "typescript": "^5.9.3"
+  }
+}
