@@ -54,3 +54,7 @@ Keep each folder limited to the credentials its consumer needs. For an existing 
 From the repository root run `uv sync --locked`, then `uv run ruff check .`, `uv run mypy` and `uv run pytest -q`. The shared Python package in `packages/schemas` defines TaskSpec. API and workflow code can import it from `orbit_schemas`.
 
 The Compose command above starts Postgres with pgvector and NATS JetStream on loopback. Set `ORBIT_DEV_DB_PORT` or `ORBIT_DEV_NATS_PORT` if their default ports are occupied. To stop the services and retain the data, run the same Infisical-wrapped Compose command with `down` in place of `up -d --wait`.
+
+### Shared wire contracts
+
+From the repository root, run `pnpm install --frozen-lockfile` and `pnpm run contracts:generate` after changing a Python contract. The generated JSON Schema and TypeScript declarations live in `packages/schemas/generated`. Run `pnpm run contracts:check` to verify typed consumers. CI regenerates both files and checks for drift. Publishers assign strictly increasing event sequence numbers within the subscribed stream. The schema checks each number individually.

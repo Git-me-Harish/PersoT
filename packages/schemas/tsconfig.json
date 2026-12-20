@@ -1,0 +1,4 @@
+{
+  "compilerOptions": { "strict": true, "noEmit": true, "target": "ES2022", "module": "NodeNext" },
+  "include": ["generated/contracts.d.ts", "contract-types.test.ts"]
+}

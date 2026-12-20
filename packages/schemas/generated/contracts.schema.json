@@ -1,0 +1,447 @@
+{
+  "$defs": {
+    "AgentActionEvent": {
+      "additionalProperties": false,
+      "properties": {
+        "task_id": {
+          "format": "uuid",
+          "title": "Task Id",
+          "type": "string"
+        },
+        "agent_id": {
+          "format": "uuid",
+          "title": "Agent Id",
+          "type": "string"
+        },
+        "sequence": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Sequence",
+          "type": "integer"
+        },
+        "occurred_at": {
+          "format": "date-time",
+          "title": "Occurred At",
+          "type": "string"
+        },
+        "schema": {
+          "const": "orbit.agent.action/v1",
+          "title": "Schema",
+          "type": "string"
+        },
+        "action": {
+          "minLength": 1,
+          "title": "Action",
+          "type": "string"
+        },
+        "target_bounds": {
+          "$ref": "#/$defs/Bounds"
+        },
+        "intent_text": {
+          "minLength": 1,
+          "title": "Intent Text",
+          "type": "string"
+        },
+        "eta_ms": {
+          "minimum": 0,
+          "title": "Eta Ms",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "task_id",
+        "agent_id",
+        "sequence",
+        "occurred_at",
+        "schema",
+        "action",
+        "target_bounds",
+        "intent_text",
+        "eta_ms"
+      ],
+      "title": "AgentActionEvent",
+      "type": "object"
+    },
+    "AgentStateEvent": {
+      "additionalProperties": false,
+      "properties": {
+        "task_id": {
+          "format": "uuid",
+          "title": "Task Id",
+          "type": "string"
+        },
+        "agent_id": {
+          "format": "uuid",
+          "title": "Agent Id",
+          "type": "string"
+        },
+        "sequence": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Sequence",
+          "type": "integer"
+        },
+        "occurred_at": {
+          "format": "date-time",
+          "title": "Occurred At",
+          "type": "string"
+        },
+        "schema": {
+          "const": "orbit.agent.state/v1",
+          "title": "Schema",
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "created",
+            "planning",
+            "running",
+            "waiting_on_user",
+            "waiting_on_event",
+            "verifying",
+            "completed",
+            "paused",
+            "failed",
+            "cancelled",
+            "budget_exceeded"
+          ],
+          "title": "State",
+          "type": "string"
+        }
+      },
+      "required": [
+        "task_id",
+        "agent_id",
+        "sequence",
+        "occurred_at",
+        "schema",
+        "state"
+      ],
+      "title": "AgentStateEvent",
+      "type": "object"
+    },
+    "AskUser": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "ask_user",
+          "title": "Kind",
+          "type": "string"
+        },
+        "question": {
+          "minLength": 1,
+          "title": "Question",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "question"
+      ],
+      "title": "AskUser",
+      "type": "object"
+    },
+    "Bounds": {
+      "additionalProperties": false,
+      "properties": {
+        "x": {
+          "title": "X",
+          "type": "integer"
+        },
+        "y": {
+          "title": "Y",
+          "type": "integer"
+        },
+        "width": {
+          "exclusiveMinimum": 0,
+          "title": "Width",
+          "type": "integer"
+        },
+        "height": {
+          "exclusiveMinimum": 0,
+          "title": "Height",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "title": "Bounds",
+      "type": "object"
+    },
+    "CallTool": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "call_tool",
+          "title": "Kind",
+          "type": "string"
+        },
+        "tool": {
+          "minLength": 1,
+          "title": "Tool",
+          "type": "string"
+        },
+        "arguments": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Arguments",
+          "type": "object"
+        }
+      },
+      "required": [
+        "kind",
+        "tool",
+        "arguments"
+      ],
+      "title": "CallTool",
+      "type": "object"
+    },
+    "Fail": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "fail",
+          "title": "Kind",
+          "type": "string"
+        },
+        "reason": {
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "reason"
+      ],
+      "title": "Fail",
+      "type": "object"
+    },
+    "Finish": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "finish",
+          "title": "Kind",
+          "type": "string"
+        },
+        "result": {
+          "$ref": "#/$defs/JsonValue"
+        }
+      },
+      "required": [
+        "kind",
+        "result"
+      ],
+      "title": "Finish",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "Plan": {
+      "additionalProperties": false,
+      "description": "A validated dependency graph. Input order need not be execution order.",
+      "properties": {
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/PlanStep"
+          },
+          "minItems": 1,
+          "title": "Steps",
+          "type": "array"
+        }
+      },
+      "required": [
+        "steps"
+      ],
+      "title": "Plan",
+      "type": "object"
+    },
+    "PlanStep": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "agent_type": {
+          "minLength": 1,
+          "title": "Agent Type",
+          "type": "string"
+        },
+        "task": {
+          "$ref": "#/$defs/TaskSpec"
+        },
+        "depends_on": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Depends On",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "agent_type",
+        "task"
+      ],
+      "title": "PlanStep",
+      "type": "object"
+    },
+    "SpawnAgent": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "spawn_agent",
+          "title": "Kind",
+          "type": "string"
+        },
+        "agent_type": {
+          "minLength": 1,
+          "title": "Agent Type",
+          "type": "string"
+        },
+        "task": {
+          "$ref": "#/$defs/TaskSpec"
+        }
+      },
+      "required": [
+        "kind",
+        "agent_type",
+        "task"
+      ],
+      "title": "SpawnAgent",
+      "type": "object"
+    },
+    "TaskSpec": {
+      "additionalProperties": false,
+      "description": "A task must have an explicit goal and verifiable completion criteria.",
+      "properties": {
+        "goal": {
+          "minLength": 1,
+          "title": "Goal",
+          "type": "string"
+        },
+        "origin": {
+          "enum": [
+            "chat",
+            "trigger",
+            "watcher"
+          ],
+          "title": "Origin",
+          "type": "string"
+        },
+        "acceptance_criteria": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Acceptance Criteria",
+          "type": "array"
+        }
+      },
+      "required": [
+        "goal",
+        "origin",
+        "acceptance_criteria"
+      ],
+      "title": "TaskSpec",
+      "type": "object"
+    },
+    "UpdatePlan": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "update_plan",
+          "title": "Kind",
+          "type": "string"
+        },
+        "plan": {
+          "$ref": "#/$defs/Plan"
+        }
+      },
+      "required": [
+        "kind",
+        "plan"
+      ],
+      "title": "UpdatePlan",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "task": {
+      "$ref": "#/$defs/TaskSpec"
+    },
+    "plan": {
+      "$ref": "#/$defs/Plan"
+    },
+    "decision": {
+      "discriminator": {
+        "mapping": {
+          "ask_user": "#/$defs/AskUser",
+          "call_tool": "#/$defs/CallTool",
+          "fail": "#/$defs/Fail",
+          "finish": "#/$defs/Finish",
+          "spawn_agent": "#/$defs/SpawnAgent",
+          "update_plan": "#/$defs/UpdatePlan"
+        },
+        "propertyName": "kind"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/CallTool"
+        },
+        {
+          "$ref": "#/$defs/SpawnAgent"
+        },
+        {
+          "$ref": "#/$defs/AskUser"
+        },
+        {
+          "$ref": "#/$defs/UpdatePlan"
+        },
+        {
+          "$ref": "#/$defs/Finish"
+        },
+        {
+          "$ref": "#/$defs/Fail"
+        }
+      ],
+      "title": "Decision"
+    },
+    "event": {
+      "discriminator": {
+        "mapping": {
+          "orbit.agent.action/v1": "#/$defs/AgentActionEvent",
+          "orbit.agent.state/v1": "#/$defs/AgentStateEvent"
+        },
+        "propertyName": "schema"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/AgentStateEvent"
+        },
+        {
+          "$ref": "#/$defs/AgentActionEvent"
+        }
+      ],
+      "title": "Event"
+    }
+  },
+  "required": [
+    "task",
+    "plan",
+    "decision",
+    "event"
+  ],
+  "title": "OrbitContracts",
+  "type": "object"
+}
