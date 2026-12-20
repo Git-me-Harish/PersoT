@@ -6,6 +6,7 @@ requires-python = "==3.12.*"
 members = [
     "orbit-kernel",
     "orbit-schemas",
+    "orbit-workflows",
     "persot",
 ]
 
@@ -486,6 +487,23 @@ dependencies = [
 requires-dist = [{ name = "pydantic", specifier = ">=2,<3" }]
 
 [[package]]
+name = "orbit-workflows"
+version = "0.1.0"
+source = { editable = "services/workflows" }
+dependencies = [
+    { name = "orbit-kernel" },
+    { name = "orbit-schemas" },
+    { name = "temporalio" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "orbit-kernel", editable = "services/kernel" },
+    { name = "orbit-schemas", editable = "packages/schemas" },
+    { name = "temporalio", specifier = ">=1.38,<2" },
+]
+
+[[package]]
 name = "packaging"
 version = "26.4"
 source = { registry = "https://pypi.org/simple" }
@@ -513,6 +531,7 @@ dependencies = [
     { name = "mcp" },
     { name = "orbit-kernel" },
     { name = "orbit-schemas" },
+    { name = "orbit-workflows" },
     { name = "temporalio" },
 ]
 
@@ -530,6 +549,7 @@ requires-dist = [
     { name = "mcp", specifier = ">=2.4.0" },
     { name = "orbit-kernel", editable = "services/kernel" },
     { name = "orbit-schemas", editable = "packages/schemas" },
+    { name = "orbit-workflows", editable = "services/workflows" },
     { name = "temporalio", specifier = ">=1.38.0" },
 ]
 

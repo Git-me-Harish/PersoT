@@ -8,6 +8,7 @@ dependencies = [
     "mcp>=2.4.0",
     "orbit-kernel",
     "orbit-schemas",
+    "orbit-workflows",
     "temporalio>=1.38.0",
 ]
 
@@ -19,15 +20,16 @@ dev = [
 ]
 
 [tool.uv.workspace]
-members = ["packages/schemas", "services/kernel"]
+members = ["packages/schemas", "services/kernel", "services/workflows"]
 
 [tool.uv.sources]
 orbit-schemas = { workspace = true }
 orbit-kernel = { workspace = true }
+orbit-workflows = { workspace = true }
 
 [tool.mypy]
 strict = true
-files = ["services/kernel/orbit_kernel", "packages/schemas/orbit_schemas", "packages/schemas/export_contracts.py", "tests", "evals"]
+files = ["services/workflows/orbit_workflows", "services/kernel/orbit_kernel", "packages/schemas/orbit_schemas", "packages/schemas/export_contracts.py", "tests", "evals"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
