@@ -5,6 +5,7 @@ requires-python = "==3.12.*"
 [manifest]
 members = [
     "orbit-api",
+    "orbit-gateway",
     "orbit-kernel",
     "orbit-schemas",
     "orbit-workflows",
@@ -516,6 +517,23 @@ requires-dist = [
 ]
 
 [[package]]
+name = "orbit-gateway"
+version = "0.1.0"
+source = { editable = "services/gateway" }
+dependencies = [
+    { name = "cedarpy" },
+    { name = "mcp" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "cedarpy", specifier = ">=4.12.2,<5" },
+    { name = "mcp", specifier = ">=2.4,<3" },
+    { name = "pydantic", specifier = ">=2,<3" },
+]
+
+[[package]]
 name = "orbit-kernel"
 version = "0.1.0"
 source = { editable = "services/kernel" }
@@ -581,6 +599,7 @@ dependencies = [
     { name = "cedarpy" },
     { name = "mcp" },
     { name = "orbit-api" },
+    { name = "orbit-gateway" },
     { name = "orbit-kernel" },
     { name = "orbit-schemas" },
     { name = "orbit-workflows" },
@@ -601,6 +620,7 @@ requires-dist = [
     { name = "cedarpy", specifier = ">=4.12.2" },
     { name = "mcp", specifier = ">=2.4.0" },
     { name = "orbit-api", editable = "services/api" },
+    { name = "orbit-gateway", editable = "services/gateway" },
     { name = "orbit-kernel", editable = "services/kernel" },
     { name = "orbit-schemas", editable = "packages/schemas" },
     { name = "orbit-workflows", editable = "services/workflows" },
