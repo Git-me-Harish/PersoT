@@ -1,0 +1,16 @@
+[project]
+name = "orbit-workflows"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = ["orbit-kernel", "orbit-schemas", "temporalio>=1.38,<2"]
+
+[tool.uv.sources]
+orbit-kernel = { workspace = true }
+orbit-schemas = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.10,<0.11"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-root = ""
