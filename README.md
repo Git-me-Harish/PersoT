@@ -16,7 +16,7 @@ Provider access is on hold pending funding and explicit approval. Use credential
 
 ## Branches and release reviews
 
-Start each feature or agent branch at current testing. Open its PR against testing. Promote testing to staging by reviewed PR, run integration, orchestration and scenario evaluations on the candidate SHA, then promote staging to main by reviewed PR with deploy and rollback evidence. Resolve release defects through testing and promote again. Use merge commits for promotions so the branches retain common history.
+Start each feature or agent branch at current testing. Open its PR against testing. Promote testing to staging by reviewed PR, run integration, orchestration and scenario evaluations on the candidate SHA, then promote staging to main by reviewed PR with deploy and rollback evidence. Resolve release defects through testing and promote again. Use merge commits for promotions so the branches retain common history. After a feature or agent PR merges, verify its latest tip is included in testing and remove the remote and local short-lived branches. Retain main, staging, testing and branches with outstanding work.
 
 GitHub protects main and staging, including for admins. Each promotion requires one approving review and the GitHub Actions source check. New commits dismiss stale reviews. Force pushes and branch deletion are disabled.
 

@@ -4,6 +4,7 @@ requires-python = "==3.12.*"
 
 [manifest]
 members = [
+    "orbit-kernel",
     "orbit-schemas",
     "persot",
 ]
@@ -463,6 +464,17 @@ wheels = [
 ]
 
 [[package]]
+name = "orbit-kernel"
+version = "0.1.0"
+source = { editable = "services/kernel" }
+dependencies = [
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "pydantic", specifier = ">=2,<3" }]
+
+[[package]]
 name = "orbit-schemas"
 version = "0.1.0"
 source = { editable = "packages/schemas" }
@@ -499,6 +511,7 @@ dependencies = [
     { name = "anthropic" },
     { name = "cedarpy" },
     { name = "mcp" },
+    { name = "orbit-kernel" },
     { name = "orbit-schemas" },
     { name = "temporalio" },
 ]
@@ -515,6 +528,7 @@ requires-dist = [
     { name = "anthropic", specifier = ">=2.23.0" },
     { name = "cedarpy", specifier = ">=4.12.2" },
     { name = "mcp", specifier = ">=2.4.0" },
+    { name = "orbit-kernel", editable = "services/kernel" },
     { name = "orbit-schemas", editable = "packages/schemas" },
     { name = "temporalio", specifier = ">=1.38.0" },
 ]
