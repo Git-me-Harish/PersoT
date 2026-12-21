@@ -25,7 +25,7 @@ class ActionScope:
     # Host-owned revision identifying the active tool configuration and grant context.
     configuration_revision: str
 
-    def digest(
+    def review_document(
         self,
         agent: str,
         tool: str,
@@ -44,10 +44,23 @@ class ActionScope:
             "input": raw,
             "validated": arguments.model_dump(mode="json"),
         }
-        encoded = json.dumps(
+        return json.dumps(
             record, sort_keys=True, separators=(",", ":"), allow_nan=False
-        ).encode()
-        return hashlib.sha256(encoded).hexdigest()
+        )
+
+    def digest(
+        self,
+        agent: str,
+        tool: str,
+        tier: int,
+        raw: dict[str, object],
+        arguments: BaseModel,
+    ) -> str:
+        return review_digest(self.review_document(agent, tool, tier, raw, arguments))
+
+
+def review_digest(document: str) -> str:
+    return hashlib.sha256(document.encode()).hexdigest()
 
 
 def sign_approval(

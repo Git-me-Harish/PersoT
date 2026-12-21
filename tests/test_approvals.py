@@ -1,8 +1,9 @@
 import asyncio
+import json
 import os
 from dataclasses import replace
 from time import time
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import jwt
 import pytest
@@ -124,16 +125,48 @@ async def check_gate(conninfo: str | None = None, mode: str = "held") -> None:
         digest = prompt.structured_content["action_digest"]
     decision = uuid4()
     if conninfo:
-        async with await AsyncConnection.connect(conninfo) as db:
-            await db.execute(
-                "INSERT INTO orbit_approval "
-                "(decision_id,task_id,operation_id,action_digest,expires_at) "
-                "VALUES (%s,%s,%s,%s,now()+interval '2 minutes')",
-                (decision, scope.task_id, scope.operation_id, digest),
+        decision = UUID(prompt.structured_content["decision_id"])
+        assert prompt.structured_content["review_state"] == "pending"
+        async with Client(gateway.for_agent("travel", scope=scope)) as client:
+            replay_prompt = await client.call_tool(
+                "flights.hold", {"price": 400, "seat": "14C"}
             )
+            assert replay_prompt.structured_content == prompt.structured_content
+            edited = await client.call_tool(
+                "flights.hold", {"price": 401, "seat": "14C"}
+            )
+            assert edited.structured_content["decision_id"] != str(decision)
+        async with await AsyncConnection.connect(conninfo) as db:
+            rows = await db.execute(
+                "SELECT review_document FROM orbit_approval WHERE decision_id=%s",
+                (decision,),
+            )
+            row = await rows.fetchone()
+            assert row is not None
+            record = json.loads(row[0])
+            assert (
+                record["validated"] == record["input"] == {"price": 400, "seat": "14C"}
+            )
+            assert record["agent"] == "travel" and record["tool"] == "flights.hold"
             await db.execute(
                 "SELECT orbit_settle_approval(%s,%s,true)", (decision, digest)
             )
+            await db.execute(
+                "SELECT orbit_settle_approval(%s,%s,false)",
+                (
+                    UUID(edited.structured_content["decision_id"]),
+                    edited.structured_content["action_digest"],
+                ),
+            )
+        async with Client(gateway.for_agent("travel", scope=scope)) as client:
+            rejected = await client.call_tool(
+                "flights.hold", {"price": 401, "seat": "14C"}
+            )
+            assert (
+                rejected.structured_content["decision_id"]
+                == edited.structured_content["decision_id"]
+            )
+            assert rejected.structured_content["review_state"] == "rejected"
     proof = ApprovalProof(
         sign_approval(
             key,
