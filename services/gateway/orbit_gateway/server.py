@@ -6,9 +6,12 @@ from enum import IntEnum
 from importlib.resources import files
 
 from cedarpy import PolicySet, is_authorized
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from mcp import types
 from mcp.server import Server, ServerRequestContext
 from pydantic import BaseModel, ConfigDict, ValidationError
+
+from .approvals import ActionScope, ApprovalProof
 
 
 class RiskTier(IntEnum):
@@ -46,9 +49,14 @@ def tool_result(message: str, *, error: bool = True) -> types.CallToolResult:
 
 class Gateway:
     def __init__(
-        self, tools: Sequence[ToolBinding], grants: Mapping[str, frozenset[str]]
+        self,
+        tools: Sequence[ToolBinding],
+        grants: Mapping[str, frozenset[str]],
+        *,
+        approval_key: Ed25519PublicKey | None = None,
     ) -> None:
         self._tools = {tool.name: tool for tool in tools}
+        self._approval_key = approval_key
         if len(self._tools) != len(tools):
             raise ValueError("Duplicate gateway tool name")
         self._grants = {agent: frozenset(names) for agent, names in grants.items()}
@@ -82,7 +90,13 @@ class Gateway:
         )
         return result.allowed and not result.diagnostics.errors
 
-    def for_agent(self, agent: str) -> Server[None]:
+    def for_agent(
+        self,
+        agent: str,
+        *,
+        scope: ActionScope | None = None,
+        proof: ApprovalProof | None = None,
+    ) -> Server[None]:
         """Construct an in-process MCP endpoint after the host establishes agent identity."""
 
         async def list_tools(
@@ -122,7 +136,28 @@ class Gateway:
             if tier == RiskTier.HUMAN_ONLY:
                 return tool_result("human_handoff")
             if tier >= RiskTier.REVERSIBLE_EXTERNAL:
-                return tool_result("approval_required")
+                if scope is None:
+                    return tool_result("approval_required")
+                try:
+                    digest = scope.digest(
+                        agent, tool.name, tier, params.arguments or {}, arguments
+                    )
+                except (TypeError, ValueError):
+                    return tool_result("invalid_arguments")
+                if proof is None:
+                    prompt = tool_result("approval_required")
+                    prompt.structured_content = {
+                        "status": "approval_required",
+                        "action_digest": digest,
+                    }
+                    return prompt
+                if (
+                    self._approval_key is None
+                    or proof.verify(self._approval_key, digest) is None
+                ):
+                    return tool_result("invalid_approval")
+                # Durable single-use consumption and write intent must precede handler dispatch.
+                return tool_result("idempotency_required")
             if tier == RiskTier.LOCAL_WRITE:
                 return tool_result("idempotency_required")
             try:

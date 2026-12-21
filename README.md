@@ -91,3 +91,9 @@ Read-only tools can execute. Local writes return `idempotency_required`, externa
 The trusted host can launch a dedicated stdio gateway with `python -m orbit_gateway.github --repository OWNER/REPO`. Give the MCP caller only the stdio channel. For a later live deployment, inject `ORBIT_GITHUB_READ_TOKEN` from a dedicated Infisical folder into that gateway process alone. The deployment selects the repository and grants the caller `github.repository_counts`. The adapter returns the archived flag, open issue count and star count. A fine-grained token for this endpoint needs repository metadata read access. [GitHub endpoint documentation](https://docs.github.com/en/rest/repos/repos#get-a-repository)
 
 Run `uv run --locked pytest -q tests/test_gateway_credentials.py` for the offline integration check. Its child process generates a disposable token and uses an in-memory upstream. The test requires no Infisical login, GitHub token or model provider access.
+
+### Exact-action approval proofs
+
+For a tier 2 or 3 call, the trusted host can bind an MCP endpoint to a task ID, operation ID and tool configuration revision. The gateway returns an action digest covering that scope, agent, tool, effective tier and arguments. Change the configuration revision when a tool changes destination or behavior.
+
+The approval service can sign the reviewed digest with a short-lived Ed25519 token. The gateway accepts the verification key only and recomputes the digest on the resumed call. A mismatched or expired proof returns `invalid_approval`. A matching proof reaches `idempotency_required`; dispatch still requires durable single-use consumption and a recorded write intent. The signer is an internal function. Authenticated operator decisions and persistent approval records are pending.
