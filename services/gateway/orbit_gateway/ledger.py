@@ -13,6 +13,46 @@ from .approvals import MAX_LIFETIME_SECONDS, ActionScope, review_digest
 class ApprovalLedger:
     conninfo: str = field(repr=False)
 
+    async def admit_local(
+        self, scope: ActionScope, digest: str
+    ) -> tuple[str, str | None]:
+        key = (scope.task_id, scope.operation_id)
+        async with await AsyncConnection.connect(self.conninfo) as connection:
+            cursor = await connection.execute(
+                "INSERT INTO orbit_write_intent (task_id,operation_id,action_digest) "
+                "VALUES (%s,%s,%s) ON CONFLICT (task_id,operation_id) DO NOTHING "
+                "RETURNING operation_id",
+                (*key, digest),
+            )
+            if await cursor.fetchone() is not None:
+                return "dispatch", None
+            cursor = await connection.execute(
+                "SELECT CASE WHEN local_completed_at > now()-interval '24 hours' "
+                "THEN local_receipt END FROM orbit_write_intent WHERE task_id=%s "
+                "AND operation_id=%s AND action_digest=%s AND decision_id IS NULL",
+                (*key, digest),
+            )
+            row = await cursor.fetchone()
+            if row is None:
+                return "idempotency_conflict", None
+            return (
+                ("ok", row[0])
+                if row[0] is not None
+                else ("reconciliation_required", None)
+            )
+
+    async def complete_local(
+        self, scope: ActionScope, digest: str, receipt: str
+    ) -> bool:
+        async with await AsyncConnection.connect(self.conninfo) as connection:
+            cursor = await connection.execute(
+                "UPDATE orbit_write_intent SET local_receipt=%s,local_completed_at=clock_timestamp() "
+                "WHERE task_id=%s AND operation_id=%s AND action_digest=%s AND decision_id IS NULL "
+                "AND local_completed_at IS NULL RETURNING operation_id",
+                (receipt, scope.task_id, scope.operation_id, digest),
+            )
+            return await cursor.fetchone() is not None
+
     async def request_review(
         self, scope: ActionScope, document: str
     ) -> tuple[UUID, str, datetime]:
