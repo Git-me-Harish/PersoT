@@ -1,16 +1,48 @@
 """Record a verified approval and write intent in the same database transaction."""
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from uuid import UUID
 
 from psycopg import AsyncConnection
 
-from .approvals import ActionScope
+from .approvals import MAX_LIFETIME_SECONDS, ActionScope, review_digest
 
 
 @dataclass(frozen=True)
 class ApprovalLedger:
     conninfo: str = field(repr=False)
+
+    async def request_review(
+        self, scope: ActionScope, document: str
+    ) -> tuple[UUID, str, datetime]:
+        digest = review_digest(document)
+        async with await AsyncConnection.connect(self.conninfo) as connection:
+            await connection.execute(
+                "INSERT INTO orbit_approval (decision_id, task_id, operation_id, action_digest, "
+                "expires_at, review_document) VALUES (gen_random_uuid(), %s, %s, %s, "
+                "clock_timestamp()+make_interval(secs => %s), %s) "
+                "ON CONFLICT (task_id,operation_id,action_digest) WHERE review_document IS NOT NULL "
+                "DO NOTHING",
+                (
+                    scope.task_id,
+                    scope.operation_id,
+                    digest,
+                    MAX_LIFETIME_SECONDS,
+                    document,
+                ),
+            )
+            cursor = await connection.execute(
+                "SELECT decision_id, CASE WHEN state IN ('pending','approved') "
+                "AND expires_at <= clock_timestamp() "
+                "THEN 'expired' ELSE state END, expires_at FROM orbit_approval "
+                "WHERE task_id=%s AND operation_id=%s AND action_digest=%s AND review_document=%s",
+                (scope.task_id, scope.operation_id, digest, document),
+            )
+            row = await cursor.fetchone()
+            if row is None:
+                raise RuntimeError("Stored approval review is unavailable")
+            return row[0], row[1], row[2]
 
     async def claim(self, decision: UUID, scope: ActionScope, digest: str) -> bool:
         async with await AsyncConnection.connect(self.conninfo) as connection:

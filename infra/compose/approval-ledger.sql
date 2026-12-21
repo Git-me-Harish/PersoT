@@ -15,6 +15,10 @@ CREATE TABLE IF NOT EXISTS orbit_approval (
 );
 
 -- Multiple reviews can exist after edits. At most one can authorize this operation.
+ALTER TABLE orbit_approval ADD COLUMN IF NOT EXISTS review_document text;
+CREATE UNIQUE INDEX IF NOT EXISTS orbit_review_per_action
+    ON orbit_approval (task_id, operation_id, action_digest) WHERE review_document IS NOT NULL;
+
 CREATE UNIQUE INDEX IF NOT EXISTS orbit_one_claim_per_operation
     ON orbit_approval (task_id, operation_id) WHERE state = 'claimed';
 

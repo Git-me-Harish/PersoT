@@ -12,7 +12,7 @@ from mcp.server import Server, ServerRequestContext
 from psycopg import Error as DatabaseError
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from .approvals import ActionScope, ApprovalProof
+from .approvals import ActionScope, ApprovalProof, review_digest
 from .ledger import ApprovalLedger
 
 
@@ -153,9 +153,10 @@ class Gateway:
                 if scope is None:
                     return tool_result("approval_required")
                 try:
-                    digest = scope.digest(
+                    document = scope.review_document(
                         agent, tool.name, tier, params.arguments or {}, arguments
                     )
+                    digest = review_digest(document)
                 except (TypeError, ValueError):
                     return tool_result("invalid_arguments")
                 if proof is None:
@@ -164,6 +165,22 @@ class Gateway:
                         "status": "approval_required",
                         "action_digest": digest,
                     }
+                    if self._approval_ledger is not None:
+                        try:
+                            (
+                                decision_id,
+                                state,
+                                expires,
+                            ) = await self._approval_ledger.request_review(
+                                scope, document
+                            )
+                        except DatabaseError:
+                            return tool_result("ledger_unavailable")
+                        prompt.structured_content.update(
+                            decision_id=str(decision_id),
+                            review_state=state,
+                            expires_at=expires.isoformat(),
+                        )
                     return prompt
                 if self._approval_key is None:
                     return tool_result("invalid_approval")
