@@ -1,4 +1,5 @@
 import asyncio
+import os
 from dataclasses import replace
 from time import time
 from uuid import uuid4
@@ -14,7 +15,9 @@ from orbit_gateway.approvals import (
     ApprovalProof,
     sign_approval,
 )
+from orbit_gateway.ledger import ApprovalLedger
 from orbit_gateway.server import Gateway, RiskTier, ToolArguments, ToolBinding
+from psycopg import AsyncConnection
 
 
 class Hold(ToolArguments):
@@ -83,7 +86,7 @@ def test_signature_expiry_and_action_binding() -> None:
         )
 
 
-async def check_gate() -> None:
+async def check_gate(conninfo: str | None = None) -> None:
     key = Ed25519PrivateKey.generate()
     calls = 0
 
@@ -97,28 +100,60 @@ async def check_gate() -> None:
         [ToolBinding("flights.hold", Hold, hold, RiskTier.REVERSIBLE_EXTERNAL)],
         {"travel": frozenset({"flights.hold"})},
         approval_key=key.public_key(),
+        approval_ledger=ApprovalLedger(conninfo) if conninfo else None,
     )
     async with Client(gateway.for_agent("travel", scope=scope)) as client:
         prompt = await client.call_tool("flights.hold", {"seat": "14C", "price": 400})
         assert prompt.structured_content["status"] == "approval_required"
         digest = prompt.structured_content["action_digest"]
+    decision = uuid4()
+    if conninfo:
+        async with await AsyncConnection.connect(conninfo) as db:
+            await db.execute(
+                "INSERT INTO orbit_approval "
+                "(decision_id,task_id,operation_id,action_digest,expires_at) "
+                "VALUES (%s,%s,%s,%s,now()+interval '2 minutes')",
+                (decision, scope.task_id, scope.operation_id, digest),
+            )
+            await db.execute(
+                "SELECT orbit_settle_approval(%s,%s,true)", (decision, digest)
+            )
     proof = ApprovalProof(
         sign_approval(
-            key, action_digest=digest, decision_id=uuid4(), expires_at=int(time()) + 120
+            key,
+            action_digest=digest,
+            decision_id=decision,
+            expires_at=int(time()) + 120,
         )
     )
     async with Client(gateway.for_agent("travel", scope=scope, proof=proof)) as client:
         for price, status in [
             (401, "invalid_approval"),
-            (400, "idempotency_required"),
-            (400, "idempotency_required"),
+            (400, "write_intent_recorded" if conninfo else "idempotency_required"),
+            (400, "approval_unavailable" if conninfo else "idempotency_required"),
         ]:
             result = await client.call_tool(
                 "flights.hold", {"price": price, "seat": "14C"}
             )
             assert result.is_error and result.structured_content == {"status": status}
     assert calls == 0
+    if conninfo:
+        async with await AsyncConnection.connect(conninfo) as db:
+            rows = await db.execute(
+                "SELECT task_id,operation_id,action_digest FROM orbit_write_intent "
+                "WHERE decision_id=%s",
+                (decision,),
+            )
+            assert await rows.fetchall() == [
+                (scope.task_id, scope.operation_id, digest)
+            ]
 
 
 def test_approval_verification_precedes_write_admission() -> None:
     asyncio.run(check_gate())
+
+
+def test_gateway_commits_exact_approved_intent() -> None:
+    if not (conninfo := os.getenv("ORBIT_TEST_DB_DSN")):
+        pytest.skip("Requires a disposable PostgreSQL approval ledger")
+    asyncio.run(check_gate(conninfo))
