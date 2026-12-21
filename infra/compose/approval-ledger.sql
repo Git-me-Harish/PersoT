@@ -27,6 +27,12 @@ CREATE TABLE IF NOT EXISTS orbit_write_intent (
     PRIMARY KEY (task_id, operation_id)
 );
 
+CREATE TABLE IF NOT EXISTS orbit_write_result (
+    decision_id uuid PRIMARY KEY REFERENCES orbit_write_intent (decision_id),
+    receipt text NOT NULL,
+    completed_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+
 CREATE OR REPLACE FUNCTION orbit_settle_approval(
     decision uuid, digest text, approved boolean
 ) RETURNS boolean LANGUAGE plpgsql AS $$
