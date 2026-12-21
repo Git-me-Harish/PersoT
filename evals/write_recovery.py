@@ -73,6 +73,7 @@ async def worker() -> None:
         return (
             RecoveryDecision.RETRY_SAME_KEY
             if request["case"] in {"retry", "retry_unknown"}
+            or request["phase"] == "expired"
             else None
         )
 
@@ -144,6 +145,11 @@ async def scenario(directory: Path, phase: str) -> None:
             async with await AsyncConnection.connect(
                 os.environ["ORBIT_TEST_DB_DSN"]
             ) as db_conn:
+                await db_conn.execute(
+                    "UPDATE orbit_write_intent SET recorded_at=now()-interval '25 hours' "
+                    "WHERE decision_id=%s",
+                    (decision,),
+                )
                 await db_conn.execute(
                     "UPDATE orbit_write_result SET completed_at=now()-interval '25 hours' "
                     "WHERE decision_id=%s",

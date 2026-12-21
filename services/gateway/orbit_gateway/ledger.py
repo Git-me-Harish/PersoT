@@ -30,6 +30,7 @@ class ApprovalLedger:
                 "FROM orbit_approval a WHERE a.decision_id=i.decision_id "
                 "AND i.decision_id=%s AND i.task_id=%s AND i.operation_id=%s "
                 "AND i.action_digest=%s AND i.recovery_started_at IS NULL "
+                "AND i.recorded_at > clock_timestamp()-interval '24 hours' "
                 "AND a.state='claimed' AND a.expires_at>clock_timestamp() "
                 "AND NOT EXISTS (SELECT 1 FROM orbit_write_result r "
                 "WHERE r.decision_id=i.decision_id) RETURNING i.operation_id",
