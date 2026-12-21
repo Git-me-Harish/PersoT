@@ -2,7 +2,7 @@
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
-from enum import IntEnum
+from enum import Enum, IntEnum
 from importlib.resources import files
 
 from cedarpy import PolicySet, is_authorized
@@ -28,6 +28,11 @@ class ToolArguments(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
 
+class RecoveryDecision(Enum):
+    # The adapter confirms absence and still guarantees same-key deduplication.
+    RETRY_SAME_KEY = "retry_same_key"
+
+
 @dataclass(frozen=True)
 class ToolBinding:
     name: str
@@ -37,7 +42,8 @@ class ToolBinding:
     classify: Callable[[ToolArguments], RiskTier] | None = None
     write_handler: Callable[[ToolArguments, ActionScope], Awaitable[str]] | None = None
     lookup_receipt: (
-        Callable[[ToolArguments, ActionScope], Awaitable[str | None]] | None
+        Callable[[ToolArguments, ActionScope], Awaitable[str | RecoveryDecision | None]]
+        | None
     ) = None
 
     def __post_init__(self) -> None:
@@ -178,9 +184,22 @@ class Gateway:
                         )
                         if unresolved and tool.lookup_receipt is not None:
                             try:
-                                receipt = await tool.lookup_receipt(arguments, scope)
+                                outcome = await tool.lookup_receipt(arguments, scope)
                             except Exception:  # noqa: BLE001 - leave the intent pending
                                 return tool_result("reconciliation_required")
+                            if outcome is RecoveryDecision.RETRY_SAME_KEY:
+                                if (
+                                    tier != RiskTier.REVERSIBLE_EXTERNAL
+                                    or not await self._approval_ledger.reserve_recovery(
+                                        decision, scope, digest
+                                    )
+                                ):
+                                    return tool_result("reconciliation_required")
+                                if proof.verify(self._approval_key, digest) != decision:
+                                    return tool_result("invalid_approval")
+                                claimed = True
+                            else:
+                                receipt = outcome
                             if (
                                 receipt is not None
                                 and not await self._approval_ledger.complete(
@@ -190,7 +209,7 @@ class Gateway:
                                 return tool_result("reconciliation_required")
                         if receipt is not None:
                             return tool_result(receipt, error=False)
-                        if exists:
+                        if exists and not claimed:
                             return tool_result("reconciliation_required")
                 except DatabaseError:
                     return tool_result("ledger_unavailable")

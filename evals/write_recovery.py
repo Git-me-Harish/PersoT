@@ -17,7 +17,13 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 from mcp import Client
 from orbit_gateway.approvals import ActionScope, ApprovalProof, sign_approval
 from orbit_gateway.ledger import ApprovalLedger
-from orbit_gateway.server import Gateway, RiskTier, ToolArguments, ToolBinding
+from orbit_gateway.server import (
+    Gateway,
+    RecoveryDecision,
+    RiskTier,
+    ToolArguments,
+    ToolBinding,
+)
 from psycopg import AsyncConnection
 
 
@@ -36,22 +42,40 @@ async def worker() -> None:
         await asyncio.Event().wait()
 
     async def hold(args: ToolArguments, action: ActionScope) -> str:
-        if request["phase"] == "before":
+        if request["phase"] in {"before", "retry", "retry_unknown"}:
             await stop_here()
         with sqlite3.connect(provider) as db:
             db.execute(
-                "INSERT INTO holds VALUES (?,?)", (str(action.operation_id), "14C")
+                "INSERT INTO attempts VALUES (?,?)",
+                (str(action.task_id), str(action.operation_id)),
+            )
+        if request["case"] == "retry_unknown":
+            raise TimeoutError
+        with sqlite3.connect(provider) as db:
+            db.execute(
+                "INSERT INTO holds VALUES (?,?,?) ON CONFLICT(task,operation) DO NOTHING",
+                (str(action.task_id), str(action.operation_id), "14C"),
             )
         if request["phase"] == "after":
             await stop_here()
         return "14C"
 
-    async def lookup(args: ToolArguments, action: ActionScope) -> str | None:
+    async def lookup(
+        args: ToolArguments, action: ActionScope
+    ) -> str | RecoveryDecision | None:
         with sqlite3.connect(provider) as db:
             row = db.execute(
-                "SELECT seat FROM holds WHERE operation=?", (str(action.operation_id),)
+                "SELECT seat FROM holds WHERE task=? AND operation=?",
+                (str(action.task_id), str(action.operation_id)),
             ).fetchone()
-        return str(row[0]) if row else None
+        if row:
+            return str(row[0])
+        return (
+            RecoveryDecision.RETRY_SAME_KEY
+            if request["case"] in {"retry", "retry_unknown"}
+            or request["phase"] == "expired"
+            else None
+        )
 
     async def read(args: ToolArguments) -> str:
         raise AssertionError("unexpected read handler")
@@ -84,7 +108,10 @@ async def scenario(directory: Path, phase: str) -> None:
     directory.mkdir()
     provider = directory / "holds.sqlite"
     with sqlite3.connect(provider) as db:
-        db.execute("CREATE TABLE holds(operation TEXT, seat TEXT)")
+        db.execute(
+            "CREATE TABLE holds(task TEXT, operation TEXT, seat TEXT, PRIMARY KEY(task,operation))"
+        )
+        db.execute("CREATE TABLE attempts(task TEXT, operation TEXT)")
     key = Ed25519PrivateKey.generate()
     scope = ActionScope(uuid4(), uuid4(), "fixture-v1")
     decision = uuid4()
@@ -101,6 +128,7 @@ async def scenario(directory: Path, phase: str) -> None:
             "SELECT orbit_settle_approval(%s,%s,true)", (decision, digest)
         )
     request = {
+        "case": phase,
         "directory": str(directory),
         "task": str(scope.task_id),
         "operation": str(scope.operation_id),
@@ -117,6 +145,11 @@ async def scenario(directory: Path, phase: str) -> None:
             async with await AsyncConnection.connect(
                 os.environ["ORBIT_TEST_DB_DSN"]
             ) as db_conn:
+                await db_conn.execute(
+                    "UPDATE orbit_write_intent SET recorded_at=now()-interval '25 hours' "
+                    "WHERE decision_id=%s",
+                    (decision,),
+                )
                 await db_conn.execute(
                     "UPDATE orbit_write_result SET completed_at=now()-interval '25 hours' "
                     "WHERE decision_id=%s",
@@ -144,7 +177,7 @@ async def scenario(directory: Path, phase: str) -> None:
             else:
                 assert line == (
                     "ok"
-                    if phase == "after" and step != "expired"
+                    if phase in {"after", "retry"} and step != "expired"
                     else "reconciliation_required"
                 ), line
                 assert await asyncio.wait_for(process.wait(), 15) == 0
@@ -154,13 +187,16 @@ async def scenario(directory: Path, phase: str) -> None:
                 await process.wait()
     with sqlite3.connect(provider) as db:
         assert db.execute("SELECT count(*) FROM holds").fetchone() == (
-            int(phase == "after"),
+            int(phase in {"after", "retry"}),
+        )
+        assert db.execute("SELECT task,operation FROM attempts").fetchall() == (
+            [(str(scope.task_id), str(scope.operation_id))] if phase != "before" else []
         )
 
 
 async def main() -> None:
     with TemporaryDirectory() as root:
-        for phase in ("before", "after"):
+        for phase in ("before", "after", "retry", "retry_unknown"):
             await scenario(Path(root) / phase, phase)
 
 

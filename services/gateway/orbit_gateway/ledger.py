@@ -21,6 +21,23 @@ class ApprovalLedger:
             row = await cursor.fetchone()
             return row is not None and row[0] is True
 
+    async def reserve_recovery(
+        self, decision: UUID, scope: ActionScope, digest: str
+    ) -> bool:
+        async with await AsyncConnection.connect(self.conninfo) as connection:
+            cursor = await connection.execute(
+                "UPDATE orbit_write_intent i SET recovery_started_at=clock_timestamp() "
+                "FROM orbit_approval a WHERE a.decision_id=i.decision_id "
+                "AND i.decision_id=%s AND i.task_id=%s AND i.operation_id=%s "
+                "AND i.action_digest=%s AND i.recovery_started_at IS NULL "
+                "AND i.recorded_at > clock_timestamp()-interval '24 hours' "
+                "AND a.state='claimed' AND a.expires_at>clock_timestamp() "
+                "AND NOT EXISTS (SELECT 1 FROM orbit_write_result r "
+                "WHERE r.decision_id=i.decision_id) RETURNING i.operation_id",
+                (decision, scope.task_id, scope.operation_id, digest),
+            )
+            return await cursor.fetchone() is not None
+
     async def complete(self, decision: UUID, receipt: str) -> bool:
         async with await AsyncConnection.connect(self.conninfo) as connection:
             cursor = await connection.execute(
