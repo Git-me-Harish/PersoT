@@ -35,6 +35,7 @@ class ToolBinding:
     handler: Callable[[ToolArguments], Awaitable[str]]
     tier: RiskTier = RiskTier.IRREVERSIBLE
     classify: Callable[[ToolArguments], RiskTier] | None = None
+    write_handler: Callable[[ToolArguments, ActionScope], Awaitable[str]] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.tier, RiskTier):
@@ -164,11 +165,26 @@ class Gateway:
                     return tool_result("idempotency_required")
                 try:
                     claimed = await self._approval_ledger.claim(decision, scope, digest)
+                    if not claimed and tool.write_handler is not None:
+                        exists, receipt = await self._approval_ledger.prior_outcome(
+                            decision, scope, digest
+                        )
+                        if receipt is not None:
+                            return tool_result(receipt, error=False)
+                        if exists:
+                            return tool_result("reconciliation_required")
                 except DatabaseError:
                     return tool_result("ledger_unavailable")
                 if not claimed:
                     return tool_result("approval_unavailable")
-                return tool_result("write_intent_recorded")
+                if tool.write_handler is None:
+                    return tool_result("write_intent_recorded")
+                try:
+                    receipt = await tool.write_handler(arguments, scope)
+                    await self._approval_ledger.complete(decision, receipt)
+                except Exception:  # noqa: BLE001 - provider outcome may already be committed
+                    return tool_result("reconciliation_required")
+                return tool_result(receipt, error=False)
             if tier == RiskTier.LOCAL_WRITE:
                 return tool_result("idempotency_required")
             try:

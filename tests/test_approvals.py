@@ -86,7 +86,7 @@ def test_signature_expiry_and_action_binding() -> None:
         )
 
 
-async def check_gate(conninfo: str | None = None) -> None:
+async def check_gate(conninfo: str | None = None, mode: str = "held") -> None:
     key = Ed25519PrivateKey.generate()
     calls = 0
 
@@ -96,8 +96,24 @@ async def check_gate(conninfo: str | None = None) -> None:
         return "created"
 
     scope = ActionScope(uuid4(), uuid4(), "travel-v1")
+    issued_holds: list[ActionScope] = []
+
+    async def create_hold(args: ToolArguments, approved_scope: ActionScope) -> str:
+        issued_holds.append(approved_scope)
+        if mode == "lost_response":
+            raise TimeoutError
+        return "hold-14C"
+
     gateway = Gateway(
-        [ToolBinding("flights.hold", Hold, hold, RiskTier.REVERSIBLE_EXTERNAL)],
+        [
+            ToolBinding(
+                "flights.hold",
+                Hold,
+                hold,
+                RiskTier.REVERSIBLE_EXTERNAL,
+                write_handler=create_hold if mode != "held" else None,
+            )
+        ],
         {"travel": frozenset({"flights.hold"})},
         approval_key=key.public_key(),
         approval_ledger=ApprovalLedger(conninfo) if conninfo else None,
@@ -126,16 +142,24 @@ async def check_gate(conninfo: str | None = None) -> None:
             expires_at=int(time()) + 120,
         )
     )
-    async with Client(gateway.for_agent("travel", scope=scope, proof=proof)) as client:
-        for price, status in [
-            (401, "invalid_approval"),
-            (400, "write_intent_recorded" if conninfo else "idempotency_required"),
-            (400, "approval_unavailable" if conninfo else "idempotency_required"),
-        ]:
+    outcomes = {
+        "held": ("write_intent_recorded", "approval_unavailable"),
+        "success": ("ok", "ok"),
+        "lost_response": ("reconciliation_required", "reconciliation_required"),
+    }
+    initial, replay = outcomes[mode] if conninfo else ("idempotency_required",) * 2
+    for price, status in [(401, "invalid_approval"), (400, initial), (400, replay)]:
+        async with Client(
+            gateway.for_agent("travel", scope=scope, proof=proof)
+        ) as client:
             result = await client.call_tool(
                 "flights.hold", {"price": price, "seat": "14C"}
             )
-            assert result.is_error and result.structured_content == {"status": status}
+            assert result.structured_content == {"status": status}
+            assert bool(result.is_error) == (status != "ok")
+            if status == "ok":
+                assert result.content[0].model_dump()["text"] == "hold-14C"
+    assert issued_holds == ([scope] if conninfo and mode != "held" else [])
     assert calls == 0
     if conninfo:
         async with await AsyncConnection.connect(conninfo) as db:
@@ -153,7 +177,8 @@ def test_approval_verification_precedes_write_admission() -> None:
     asyncio.run(check_gate())
 
 
-def test_gateway_commits_exact_approved_intent() -> None:
+@pytest.mark.parametrize("mode", ["held", "success", "lost_response"])
+def test_gateway_commits_exact_approved_intent(mode: str) -> None:
     if not (conninfo := os.getenv("ORBIT_TEST_DB_DSN")):
         pytest.skip("Requires a disposable PostgreSQL approval ledger")
-    asyncio.run(check_gate(conninfo))
+    asyncio.run(check_gate(conninfo, mode))
