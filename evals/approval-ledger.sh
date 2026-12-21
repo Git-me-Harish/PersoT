@@ -23,6 +23,24 @@ wait "$second_pid"
 test "$(sort "$tmp/first" "$tmp/second")" = $'f\nt'
 test "$(settle "$second" true)" = t
 test "$(claim "$decision" "repeat('b',64)")" = f
+# Fail the intent insert inside a transaction. The approved review must stay usable.
+"${db[@]}" <<SQL
+BEGIN;
+ALTER TABLE orbit_write_intent ADD CHECK (operation_id <> '$operation');
+DO \$\$
+BEGIN
+    BEGIN
+        PERFORM orbit_claim_approval('$decision','$task','$operation',$digest);
+        RAISE EXCEPTION 'expected intent insert to fail';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+    IF (SELECT state FROM orbit_approval WHERE decision_id='$decision') <> 'approved' THEN
+        RAISE EXCEPTION 'failed intent consumed approval';
+    END IF;
+END;
+\$\$;
+ROLLBACK;
+SQL
 claim "$decision" "$digest" > "$tmp/first" &
 first=$!
 claim "$second" "$digest" > "$tmp/second" &

@@ -18,6 +18,15 @@ CREATE TABLE IF NOT EXISTS orbit_approval (
 CREATE UNIQUE INDEX IF NOT EXISTS orbit_one_claim_per_operation
     ON orbit_approval (task_id, operation_id) WHERE state = 'claimed';
 
+CREATE TABLE IF NOT EXISTS orbit_write_intent (
+    task_id uuid NOT NULL,
+    operation_id uuid NOT NULL,
+    decision_id uuid NOT NULL UNIQUE REFERENCES orbit_approval (decision_id),
+    action_digest text NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (task_id, operation_id)
+);
+
 CREATE OR REPLACE FUNCTION orbit_settle_approval(
     decision uuid, digest text, approved boolean
 ) RETURNS boolean LANGUAGE plpgsql AS $$
@@ -39,7 +48,10 @@ BEGIN
     UPDATE orbit_approval SET state = 'claimed', claimed_at = clock_timestamp()
      WHERE decision_id = decision AND task_id = task AND operation_id = operation
        AND action_digest = digest AND state = 'approved' AND expires_at > clock_timestamp();
-    RETURN FOUND;
+    IF NOT FOUND THEN RETURN false; END IF;
+    INSERT INTO orbit_write_intent (task_id, operation_id, decision_id, action_digest)
+        VALUES (task, operation, decision, digest);
+    RETURN true;
 EXCEPTION WHEN unique_violation THEN
     RETURN false;
 END;

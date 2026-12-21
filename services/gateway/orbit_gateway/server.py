@@ -9,9 +9,11 @@ from cedarpy import PolicySet, is_authorized
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from mcp import types
 from mcp.server import Server, ServerRequestContext
+from psycopg import Error as DatabaseError
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from .approvals import ActionScope, ApprovalProof
+from .ledger import ApprovalLedger
 
 
 class RiskTier(IntEnum):
@@ -54,9 +56,11 @@ class Gateway:
         grants: Mapping[str, frozenset[str]],
         *,
         approval_key: Ed25519PublicKey | None = None,
+        approval_ledger: ApprovalLedger | None = None,
     ) -> None:
         self._tools = {tool.name: tool for tool in tools}
         self._approval_key = approval_key
+        self._approval_ledger = approval_ledger
         if len(self._tools) != len(tools):
             raise ValueError("Duplicate gateway tool name")
         self._grants = {agent: frozenset(names) for agent, names in grants.items()}
@@ -151,13 +155,20 @@ class Gateway:
                         "action_digest": digest,
                     }
                     return prompt
-                if (
-                    self._approval_key is None
-                    or proof.verify(self._approval_key, digest) is None
-                ):
+                if self._approval_key is None:
                     return tool_result("invalid_approval")
-                # Durable single-use consumption and write intent must precede handler dispatch.
-                return tool_result("idempotency_required")
+                decision = proof.verify(self._approval_key, digest)
+                if decision is None:
+                    return tool_result("invalid_approval")
+                if self._approval_ledger is None:
+                    return tool_result("idempotency_required")
+                try:
+                    claimed = await self._approval_ledger.claim(decision, scope, digest)
+                except DatabaseError:
+                    return tool_result("ledger_unavailable")
+                if not claimed:
+                    return tool_result("approval_unavailable")
+                return tool_result("write_intent_recorded")
             if tier == RiskTier.LOCAL_WRITE:
                 return tool_result("idempotency_required")
             try:

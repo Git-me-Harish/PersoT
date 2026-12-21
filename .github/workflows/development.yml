@@ -36,3 +36,4 @@ jobs:
           result=$("${compose[@]}" exec -T postgres psql -U orbit -d orbit -Atc "SELECT vector_dims('[1,2,3]'::vector)")
           test "$result" = 3
           bash evals/approval-ledger.sh
+          ORBIT_TEST_DB_DSN="postgresql://orbit:$ORBIT_DEV_DB_PASSWORD@localhost/orbit" uv run --locked pytest -q tests/test_approvals.py
