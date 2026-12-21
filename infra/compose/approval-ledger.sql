@@ -38,6 +38,10 @@ CREATE TABLE IF NOT EXISTS orbit_write_result (
 );
 
 ALTER TABLE orbit_write_intent ADD COLUMN IF NOT EXISTS recovery_started_at timestamptz;
+-- Local writes share the task/operation key with approved external writes.
+ALTER TABLE orbit_write_intent ALTER COLUMN decision_id DROP NOT NULL;
+ALTER TABLE orbit_write_intent ADD COLUMN IF NOT EXISTS local_receipt text;
+ALTER TABLE orbit_write_intent ADD COLUMN IF NOT EXISTS local_completed_at timestamptz;
 
 CREATE OR REPLACE FUNCTION orbit_settle_approval(
     decision uuid, digest text, approved boolean

@@ -242,7 +242,37 @@ class Gateway:
                     return tool_result("reconciliation_required")
                 return tool_result(receipt, error=False)
             if tier == RiskTier.LOCAL_WRITE:
-                return tool_result("idempotency_required")
+                if (
+                    scope is None
+                    or self._approval_ledger is None
+                    or tool.write_handler is None
+                ):
+                    return tool_result("idempotency_required")
+                try:
+                    digest = scope.digest(
+                        agent, tool.name, tier, params.arguments or {}, arguments
+                    )
+                except (TypeError, ValueError):
+                    return tool_result("invalid_arguments")
+                try:
+                    status, saved = await self._approval_ledger.admit_local(
+                        scope, digest
+                    )
+                except DatabaseError:
+                    return tool_result("ledger_unavailable")
+                if saved is not None:
+                    return tool_result(saved, error=False)
+                if status != "dispatch":
+                    return tool_result(status)
+                try:
+                    receipt = await tool.write_handler(arguments, scope)
+                    if not await self._approval_ledger.complete_local(
+                        scope, digest, receipt
+                    ):
+                        return tool_result("reconciliation_required")
+                except Exception:  # noqa: BLE001 - local effect may already exist
+                    return tool_result("reconciliation_required")
+                return tool_result(receipt, error=False)
             try:
                 value = await tool.handler(arguments)
             except Exception:  # noqa: BLE001 - keep adapter exception details inside the gateway

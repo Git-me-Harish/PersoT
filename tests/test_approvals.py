@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 from dataclasses import replace
+from pathlib import Path
 from time import time
 from uuid import UUID, uuid4
 
@@ -215,3 +216,56 @@ def test_gateway_commits_exact_approved_intent(mode: str) -> None:
     if not (conninfo := os.getenv("ORBIT_TEST_DB_DSN")):
         pytest.skip("Requires a disposable PostgreSQL approval ledger")
     asyncio.run(check_gate(conninfo, mode))
+
+
+def test_local_write_replay_and_uncertain_result(tmp_path: Path) -> None:
+    if not (conninfo := os.getenv("ORBIT_TEST_DB_DSN")):
+        pytest.skip("Requires a disposable PostgreSQL approval ledger")
+    asyncio.run(check_local_write(conninfo, tmp_path / "notes"))
+
+
+async def check_local_write(conninfo: str, notes: Path) -> None:
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def read(args: ToolArguments) -> str:
+        raise AssertionError("Unexpected read handler")
+
+    async def append(args: ToolArguments, scope: ActionScope) -> str:
+        with notes.open("a", encoding="utf-8") as stream:
+            stream.write(f"{scope.operation_id}\n")
+        started.set()
+        await release.wait()
+        if isinstance(args, Hold) and args.price == 0:
+            raise TimeoutError
+        return "saved"
+
+    gateway = Gateway(
+        [ToolBinding("note", Hold, read, RiskTier.LOCAL_WRITE, write_handler=append)],
+        {"writer": frozenset({"note"})},
+        approval_ledger=ApprovalLedger(conninfo),
+    )
+    scope = ActionScope(uuid4(), uuid4(), "notes-v1")
+
+    async def invoke(target: ActionScope, price: int) -> str:
+        async with Client(gateway.for_agent("writer", scope=target)) as client:
+            response = await client.call_tool("note", {"seat": "14C", "price": price})
+            if not response.is_error:
+                assert response.content[0].model_dump()["text"] == "saved"
+            return str(response.structured_content["status"])
+
+    writer = asyncio.create_task(invoke(scope, 1))
+    try:
+        await asyncio.wait_for(started.wait(), 10)
+        assert await invoke(scope, 1) == "reconciliation_required"
+        assert await invoke(scope, 2) == "idempotency_conflict"
+    finally:
+        release.set()
+    assert await writer == "ok"
+    assert await invoke(scope, 1) == "ok"
+    uncertain = replace(scope, operation_id=uuid4())
+    assert await invoke(uncertain, 0) == "reconciliation_required"
+    assert await invoke(uncertain, 0) == "reconciliation_required"
+    assert notes.read_text().splitlines() == [
+        str(scope.operation_id),
+        str(uncertain.operation_id),
+    ]
