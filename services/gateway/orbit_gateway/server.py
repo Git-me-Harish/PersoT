@@ -36,6 +36,9 @@ class ToolBinding:
     tier: RiskTier = RiskTier.IRREVERSIBLE
     classify: Callable[[ToolArguments], RiskTier] | None = None
     write_handler: Callable[[ToolArguments, ActionScope], Awaitable[str]] | None = None
+    lookup_receipt: (
+        Callable[[ToolArguments, ActionScope], Awaitable[str | None]] | None
+    ) = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.tier, RiskTier):
@@ -166,9 +169,25 @@ class Gateway:
                 try:
                     claimed = await self._approval_ledger.claim(decision, scope, digest)
                     if not claimed and tool.write_handler is not None:
-                        exists, receipt = await self._approval_ledger.prior_outcome(
+                        (
+                            exists,
+                            unresolved,
+                            receipt,
+                        ) = await self._approval_ledger.prior_outcome(
                             decision, scope, digest
                         )
+                        if unresolved and tool.lookup_receipt is not None:
+                            try:
+                                receipt = await tool.lookup_receipt(arguments, scope)
+                            except Exception:  # noqa: BLE001 - leave the intent pending
+                                return tool_result("reconciliation_required")
+                            if (
+                                receipt is not None
+                                and not await self._approval_ledger.complete(
+                                    decision, receipt
+                                )
+                            ):
+                                return tool_result("reconciliation_required")
                         if receipt is not None:
                             return tool_result(receipt, error=False)
                         if exists:
@@ -181,7 +200,8 @@ class Gateway:
                     return tool_result("write_intent_recorded")
                 try:
                     receipt = await tool.write_handler(arguments, scope)
-                    await self._approval_ledger.complete(decision, receipt)
+                    if not await self._approval_ledger.complete(decision, receipt):
+                        return tool_result("reconciliation_required")
                 except Exception:  # noqa: BLE001 - provider outcome may already be committed
                     return tool_result("reconciliation_required")
                 return tool_result(receipt, error=False)

@@ -21,23 +21,33 @@ class ApprovalLedger:
             row = await cursor.fetchone()
             return row is not None and row[0] is True
 
-    async def complete(self, decision: UUID, receipt: str) -> None:
+    async def complete(self, decision: UUID, receipt: str) -> bool:
         async with await AsyncConnection.connect(self.conninfo) as connection:
-            await connection.execute(
-                "INSERT INTO orbit_write_result (decision_id,receipt) VALUES (%s,%s)",
+            cursor = await connection.execute(
+                "INSERT INTO orbit_write_result (decision_id,receipt) VALUES (%s,%s) "
+                "ON CONFLICT (decision_id) DO NOTHING RETURNING decision_id",
                 (decision, receipt),
             )
+            if await cursor.fetchone() is not None:
+                return True
+            cursor = await connection.execute(
+                "SELECT 1 FROM orbit_write_result WHERE decision_id=%s AND receipt=%s "
+                "AND completed_at > now()-interval '24 hours'",
+                (decision, receipt),
+            )
+            return await cursor.fetchone() is not None
 
     async def prior_outcome(
         self, decision: UUID, scope: ActionScope, digest: str
-    ) -> tuple[bool, str | None]:
+    ) -> tuple[bool, bool, str | None]:
         async with await AsyncConnection.connect(self.conninfo) as connection:
             cursor = await connection.execute(
-                "SELECT r.receipt FROM orbit_write_intent i LEFT JOIN orbit_write_result r "
-                "ON r.decision_id=i.decision_id AND r.completed_at > now()-interval '24 hours' "
+                "SELECT r.decision_id IS NULL, CASE WHEN r.completed_at > now()-interval "
+                "'24 hours' THEN r.receipt END FROM orbit_write_intent i "
+                "LEFT JOIN orbit_write_result r ON r.decision_id=i.decision_id "
                 "WHERE i.decision_id=%s AND i.task_id=%s AND i.operation_id=%s "
                 "AND i.action_digest=%s",
                 (decision, scope.task_id, scope.operation_id, digest),
             )
             row = await cursor.fetchone()
-            return (False, None) if row is None else (True, row[0])
+            return (False, False, None) if row is None else (True, row[0], row[1])
