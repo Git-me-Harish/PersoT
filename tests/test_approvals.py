@@ -69,7 +69,12 @@ def test_signature_expiry_and_action_binding() -> None:
         "jti": str(identifier),
         "action": digest,
     }
-    for change in [{}, {"exp": now + 600}, {"exp": now + 10, "aud": "wrong"}]:
+    changes: list[dict[str, str | int]] = [
+        {},
+        {"exp": now + 600},
+        {"exp": now + 10, "aud": "wrong"},
+    ]
+    for change in changes:
         token = jwt.encode({**claims, **change}, key, algorithm="EdDSA")
         assert ApprovalProof(token).verify(key.public_key(), digest) is None
     with pytest.raises(ValueError, match="expiry"):
