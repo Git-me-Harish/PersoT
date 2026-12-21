@@ -33,6 +33,8 @@ CREATE TABLE IF NOT EXISTS orbit_write_result (
     completed_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 
+ALTER TABLE orbit_write_intent ADD COLUMN IF NOT EXISTS recovery_started_at timestamptz;
+
 CREATE OR REPLACE FUNCTION orbit_settle_approval(
     decision uuid, digest text, approved boolean
 ) RETURNS boolean LANGUAGE plpgsql AS $$
