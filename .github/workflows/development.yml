@@ -35,3 +35,4 @@ jobs:
           "${compose[@]}" up -d --wait --wait-timeout 120
           result=$("${compose[@]}" exec -T postgres psql -U orbit -d orbit -Atc "SELECT vector_dims('[1,2,3]'::vector)")
           test "$result" = 3
+          bash evals/approval-ledger.sh

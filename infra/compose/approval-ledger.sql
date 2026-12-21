@@ -1,0 +1,48 @@
+BEGIN;
+
+CREATE TABLE IF NOT EXISTS orbit_approval (
+    decision_id uuid PRIMARY KEY,
+    task_id uuid NOT NULL,
+    operation_id uuid NOT NULL,
+    action_digest text NOT NULL CHECK (action_digest ~ '^[0-9a-f]{64}$'),
+    expires_at timestamptz NOT NULL,
+    state text NOT NULL DEFAULT 'pending'
+        CHECK (state IN ('pending', 'approved', 'rejected', 'claimed')),
+    decided_at timestamptz,
+    claimed_at timestamptz,
+    CHECK ((state = 'pending') = (decided_at IS NULL)),
+    CHECK ((state = 'claimed') = (claimed_at IS NOT NULL))
+);
+
+-- Multiple reviews can exist after edits. At most one can authorize this operation.
+CREATE UNIQUE INDEX IF NOT EXISTS orbit_one_claim_per_operation
+    ON orbit_approval (task_id, operation_id) WHERE state = 'claimed';
+
+CREATE OR REPLACE FUNCTION orbit_settle_approval(
+    decision uuid, digest text, approved boolean
+) RETURNS boolean LANGUAGE plpgsql AS $$
+BEGIN
+    IF approved IS NULL THEN RETURN false; END IF;
+    UPDATE orbit_approval
+       SET state = CASE WHEN approved THEN 'approved' ELSE 'rejected' END,
+           decided_at = clock_timestamp()
+     WHERE decision_id = decision AND action_digest = digest
+       AND state = 'pending' AND expires_at > clock_timestamp();
+    RETURN FOUND;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION orbit_claim_approval(
+    decision uuid, task uuid, operation uuid, digest text
+) RETURNS boolean LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE orbit_approval SET state = 'claimed', claimed_at = clock_timestamp()
+     WHERE decision_id = decision AND task_id = task AND operation_id = operation
+       AND action_digest = digest AND state = 'approved' AND expires_at > clock_timestamp();
+    RETURN FOUND;
+EXCEPTION WHEN unique_violation THEN
+    RETURN false;
+END;
+$$;
+
+COMMIT;
