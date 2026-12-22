@@ -10,7 +10,6 @@ from uuid import UUID, uuid4
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from mcp import Client
-from opentelemetry import trace
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import ConsoleSpanExporter, SimpleSpanProcessor
@@ -109,10 +108,11 @@ async def review_action(
         invalid = await page.request.post(ORIGIN + "/finish", headers=headers, data={})
         assert invalid.status == 403
         failed = json.loads(await asyncio.wait_for(proc.stdout.readline(), 10))
+        assert failed["name"] == "orbit.operator.settle", failed["name"]
         assert failed["attributes"] == {
             "orbit.decision_id": str(decision),
             "orbit.outcome": "unsettled",
-        }
+        }, sorted(failed["attributes"])
         assert not failed["events"]
         resume = ResumeApproval(dsn, gateway, scope.configuration_revision)
         async with Worker(
@@ -309,7 +309,6 @@ if __name__ == "__main__":
                 )
             )
         )
-        trace.set_tracer_provider(operator_provider)
-        operator_main()
+        operator_main(tracer=operator_provider.get_tracer("orbit.operator"))
     else:
         asyncio.run(verify())

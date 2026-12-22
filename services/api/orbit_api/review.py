@@ -71,9 +71,13 @@ def add_routes(
     authorize: Callable[[Request], None],
     headers: dict[str, str],
     signing_key: Ed25519PrivateKey | None = None,
+    tracer: trace.Tracer | None = None,
 ) -> None:
     pending: tuple[bytes, str, bool, str | None] | None = None
     lock = asyncio.Lock()
+    operator_tracer = (
+        tracer if tracer is not None else trace.get_tracer("orbit.operator")
+    )
 
     async def current() -> tuple[str, str, str | None]:
         async with await AsyncConnection.connect(dsn) as db:
@@ -134,7 +138,7 @@ def add_routes(
             (challenge, digest, approved, parent), pending = pending, None
             propagator = TraceContextTextMapPropagator()
             span = spans.enter_context(
-                trace.get_tracer("orbit.operator").start_as_current_span(
+                operator_tracer.start_as_current_span(
                     "orbit.operator.settle",
                     context=propagator.extract({"traceparent": parent})
                     if parent
