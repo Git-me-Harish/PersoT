@@ -1,5 +1,6 @@
 """Record a verified approval and write intent in the same database transaction."""
 
+import json
 from dataclasses import dataclass, field
 from datetime import datetime
 from uuid import UUID
@@ -9,9 +10,94 @@ from psycopg import AsyncConnection
 from .approvals import MAX_LIFETIME_SECONDS, ActionScope, review_digest
 
 
+def standing_scope(document: str) -> str:
+    record = json.loads(document)
+    if record["schema"] != "orbit.approval.action/v1" or record["tier"] != 2:
+        raise ValueError("Standing approvals require a reviewed Tier 2 action")
+    del record["operation"]
+    return review_digest(
+        json.dumps(record, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    )
+
+
 @dataclass(frozen=True)
 class ApprovalLedger:
     conninfo: str = field(repr=False)
+
+    async def create_standing_rule(self, source: UUID, expires: datetime) -> UUID:
+        """Trusted operator service only. A rule applies to identical actions in this task."""
+        async with await AsyncConnection.connect(self.conninfo) as connection:
+            cursor = await connection.execute(
+                "SELECT review_document FROM orbit_approval WHERE decision_id=%s "
+                "AND review_document IS NOT NULL AND state IN ('approved','claimed') "
+                "AND rule_id IS NULL",
+                (source,),
+            )
+            row = await cursor.fetchone()
+            if row is None:
+                raise ValueError("An explicitly approved review is required")
+            cursor = await connection.execute(
+                "INSERT INTO orbit_standing_rule(source_decision,scope_digest,expires_at) "
+                "SELECT %s,%s,%s WHERE isfinite(%s::timestamptz) AND %s > clock_timestamp() "
+                "RETURNING rule_id",
+                (source, standing_scope(row[0]), expires, expires, expires),
+            )
+            row = await cursor.fetchone()
+            if row is None:
+                raise ValueError("Standing approval needs a future expiry")
+            return UUID(str(row[0]))
+
+    async def revoke_standing_rule(self, rule: UUID) -> None:
+        async with await AsyncConnection.connect(self.conninfo) as connection:
+            await connection.execute(
+                "UPDATE orbit_standing_rule SET revoked_at=clock_timestamp() "
+                "WHERE rule_id=%s AND revoked_at IS NULL",
+                (rule,),
+            )
+
+    async def standing_result(self, decision: UUID) -> str | None:
+        async with await AsyncConnection.connect(self.conninfo) as connection:
+            cursor = await connection.execute(
+                "SELECT w.receipt FROM orbit_write_result w JOIN orbit_approval a USING(decision_id) "
+                "JOIN orbit_standing_rule r USING(rule_id) WHERE w.decision_id=%s AND "
+                "w.completed_at>now()-interval '24 hours' AND r.expires_at>clock_timestamp() "
+                "AND r.revoked_at IS NULL",
+                (decision,),
+            )
+            row = await cursor.fetchone()
+            return str(row[0]) if row else None
+
+    async def claim_standing(
+        self, decision: UUID, scope: ActionScope, document: str
+    ) -> bool:
+        async with await AsyncConnection.connect(self.conninfo) as connection:
+            cursor = await connection.execute(
+                "SELECT rule_id FROM orbit_standing_rule WHERE scope_digest=%s "
+                "AND revoked_at IS NULL AND expires_at>clock_timestamp() "
+                "ORDER BY expires_at,rule_id LIMIT 1 FOR SHARE",
+                (standing_scope(document),),
+            )
+            row = await cursor.fetchone()
+            if row is None:
+                return False
+            cursor = await connection.execute(
+                "UPDATE orbit_approval a SET state='approved',decided_at=clock_timestamp(), "
+                "rule_id=r.rule_id FROM orbit_standing_rule r WHERE a.decision_id=%s "
+                "AND a.state='pending' AND a.review_document=%s AND r.rule_id=%s "
+                "AND r.expires_at>clock_timestamp() AND r.revoked_at IS NULL RETURNING a.decision_id",
+                (decision, document, row[0]),
+            )
+            if await cursor.fetchone() is None:
+                return False
+            cursor = await connection.execute(
+                "SELECT orbit_claim_approval(%s,%s,%s,%s)",
+                (decision, scope.task_id, scope.operation_id, review_digest(document)),
+            )
+            row = await cursor.fetchone()
+            if row is None or row[0] is not True:
+                await connection.rollback()
+                return False
+            return True
 
     async def admit_local(
         self, scope: ActionScope, digest: str

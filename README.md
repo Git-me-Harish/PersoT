@@ -94,6 +94,8 @@ Run `uv run --locked pytest -q tests/test_gateway_credentials.py` for the offlin
 
 ### Exact-action approval proofs
 
+The trusted operator service can create an expiring standing rule from an explicitly approved Tier 2 review using `ApprovalLedger.create_standing_rule(decision_id, expires)`. The rule permits new operations only within the same task, agent, tool, configuration revision and exact submitted and validated arguments. Each admitted operation records the rule ID and claims its write intent in one transaction. Revoke the rule with `revoke_standing_rule(rule_id)`. Rule management is internal until the authenticated operator interface is connected.
+
 For a tier 2 or 3 call, the trusted host can bind an MCP endpoint to a task ID, operation ID and tool configuration revision. The gateway returns an action digest covering that scope, agent, tool, effective tier and arguments. Change the configuration revision when a tool changes destination or behavior.
 
 When an approved-write tool first requests consent, a gateway configured with an approval ledger saves the review document in PostgreSQL. It contains the agent, tool, risk tier, configuration revision, submitted arguments and validated arguments used to compute the action digest. The MCP prompt includes the decision ID, review state and expiry. Repeating the same request reuses that decision and deadline. A change to the reviewed inputs creates a separate decision. The decision ID identifies the review and grants no authority to settle or execute it.
