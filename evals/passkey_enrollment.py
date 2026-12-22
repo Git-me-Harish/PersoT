@@ -12,9 +12,10 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from mcp import Client
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export import ConsoleSpanExporter, SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from orbit_api.enroll import ORIGIN
+from orbit_api.enroll import main as operator_main
 from orbit_api.resume import ResumeApproval
 from orbit_gateway.approvals import ActionScope
 from orbit_gateway.ledger import ApprovalLedger
@@ -72,8 +73,7 @@ async def review_action(
         decision = UUID(initial.structured_content["decision_id"])
     proc = await asyncio.create_subprocess_exec(
         sys.executable,
-        "-m",
-        "orbit_api.enroll",
+        __file__,
         "--review",
         str(decision),
         env={
@@ -99,6 +99,21 @@ async def review_action(
             ORIGIN + "/options/approve", headers=headers, data={"digest": "wrong"}
         )
         assert changed.status == 409
+        challenge = await page.request.post(
+            ORIGIN + "/options/approve",
+            headers=headers,
+            data={"digest": initial.structured_content["action_digest"]},
+        )
+        assert challenge.status == 200
+        invalid = await page.request.post(ORIGIN + "/finish", headers=headers, data={})
+        assert invalid.status == 403
+        failed = json.loads(await asyncio.wait_for(proc.stdout.readline(), 10))
+        assert failed["name"] == "orbit.operator.settle", failed["name"]
+        assert failed["attributes"] == {
+            "orbit.decision_id": str(decision),
+            "orbit.outcome": "unsettled",
+        }, sorted(failed["attributes"])
+        assert not failed["events"]
         resume = ResumeApproval(dsn, gateway, scope.configuration_revision)
         async with Worker(
             env.client,
@@ -143,6 +158,20 @@ async def review_action(
         spans = exporter.get_finished_spans()
         initial_span = spans[0]
         assert initial_span.context and initial_span.attributes
+        settlement = json.loads(await asyncio.wait_for(proc.stdout.readline(), 10))
+        assert settlement["name"] == "orbit.operator.settle"
+        assert settlement["parent_id"] == f"0x{initial_span.context.span_id:016x}"
+        assert (
+            settlement["context"]["trace_id"]
+            == f"0x{initial_span.context.trace_id:032x}"
+        )
+        assert settlement["attributes"] == {
+            "orbit.decision_id": str(decision),
+            "orbit.outcome": "approved" if choice == "Approve" else "rejected",
+        }
+        assert [
+            (event["name"], event["attributes"]) for event in settlement["events"]
+        ] == [("decision.committed", {})]
         assert initial_span.attributes["orbit.decision_id"] == str(decision)
         dispatched = [
             s for s in spans if any(e.name == "write.dispatch" for e in s.events)
@@ -151,7 +180,9 @@ async def review_action(
             assert len(dispatched) == 1
             executed = dispatched[0]
             assert executed.parent and executed.context
-            assert executed.parent.span_id == initial_span.context.span_id
+            assert (
+                f"0x{executed.parent.span_id:016x}" == settlement["context"]["span_id"]
+            )
             assert executed.context.trace_id == initial_span.context.trace_id
             assert [e.name for e in executed.events] == [
                 "grant.allowed",
@@ -182,7 +213,13 @@ async def review_action(
             directory = Path(output)
             directory.mkdir(parents=True, exist_ok=True)
             (directory / f"{choice.lower()}.json").write_text(
-                json.dumps([json.loads(s.to_json()) for s in spans], indent=2),
+                json.dumps(
+                    sorted(
+                        [failed, settlement, *(json.loads(s.to_json()) for s in spans)],
+                        key=lambda s: s["start_time"],
+                    ),
+                    indent=2,
+                ),
                 encoding="utf-8",
             )
     finally:
@@ -261,4 +298,17 @@ async def verify() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(verify())
+    if "--review" in sys.argv:
+        operator_provider = TracerProvider(
+            resource=Resource({"service.name": "orbit.operator.eval"})
+        )
+        operator_provider.add_span_processor(
+            SimpleSpanProcessor(
+                ConsoleSpanExporter(
+                    formatter=lambda span: span.to_json(indent=None) + "\n"
+                )
+            )
+        )
+        operator_main(tracer=operator_provider.get_tracer("orbit.operator"))
+    else:
+        asyncio.run(verify())

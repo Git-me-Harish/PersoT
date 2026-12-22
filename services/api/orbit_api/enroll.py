@@ -14,6 +14,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse
+from opentelemetry.trace import Tracer
 from psycopg import AsyncConnection
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from webauthn import (
@@ -59,7 +60,13 @@ document.querySelector('#enroll').onclick = async function() {
 """
 
 
-def enrollment_app(conninfo: str, ticket: str, decision: UUID | None = None) -> FastAPI:
+def enrollment_app(
+    conninfo: str,
+    ticket: str,
+    decision: UUID | None = None,
+    *,
+    tracer: Tracer | None = None,
+) -> FastAPI:
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[RP_ID])
     deadline = monotonic() + 300
@@ -103,7 +110,15 @@ def enrollment_app(conninfo: str, ticket: str, decision: UUID | None = None) -> 
         if signing_key is not None and not isinstance(signing_key, Ed25519PrivateKey):
             raise ValueError("Operator decision signing requires an Ed25519 key")
         review.add_routes(
-            app, conninfo, decision, RP_ID, ORIGIN, authorize, headers, signing_key
+            app,
+            conninfo,
+            decision,
+            RP_ID,
+            ORIGIN,
+            authorize,
+            headers,
+            signing_key,
+            tracer,
         )
         return app
 
@@ -179,7 +194,7 @@ def enrollment_app(conninfo: str, ticket: str, decision: UUID | None = None) -> 
     return app
 
 
-def main() -> None:
+def main(*, tracer: Tracer | None = None) -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--review", type=UUID, metavar="DECISION_ID")
     args = parser.parse_args()
@@ -188,7 +203,7 @@ def main() -> None:
     if sys.platform == "win32":
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     config = uvicorn.Config(
-        enrollment_app(conninfo, ticket, args.review), access_log=False
+        enrollment_app(conninfo, ticket, args.review, tracer=tracer), access_log=False
     )
     with socket.create_server(("127.0.0.1", 8765)) as listener:
         print(
