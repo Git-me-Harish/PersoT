@@ -10,6 +10,8 @@ from cedarpy import PolicySet, is_authorized
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from mcp import types
 from mcp.server import Server, ServerRequestContext
+from opentelemetry import trace
+from opentelemetry.context import Context
 from psycopg import Error as DatabaseError
 from pydantic import BaseModel, ConfigDict, ValidationError
 
@@ -70,11 +72,13 @@ async def dispatch_approved(
     if tool.write_handler is None:
         return tool_result("write_intent_recorded")
     try:
+        trace.get_current_span().add_event("write.dispatch")
         receipt = await tool.write_handler(arguments, scope)
         if not await ledger.complete(decision, receipt):
             return tool_result("reconciliation_required")
     except Exception:  # noqa: BLE001 - provider outcome may already be committed
         return tool_result("reconciliation_required")
+    trace.get_current_span().add_event("receipt.committed")
     return tool_result(receipt, error=False)
 
 
@@ -86,10 +90,14 @@ class Gateway:
         *,
         approval_key: Ed25519PublicKey | None = None,
         approval_ledger: ApprovalLedger | None = None,
+        tracer: trace.Tracer | None = None,
     ) -> None:
         self._tools = {tool.name: tool for tool in tools}
         self._approval_key = approval_key
         self._approval_ledger = approval_ledger
+        self._tracer = (
+            tracer if tracer is not None else trace.get_tracer("orbit.gateway")
+        )
         if len(self._tools) != len(tools):
             raise ValueError("Duplicate gateway tool name")
         self._grants = {agent: frozenset(names) for agent, names in grants.items()}
@@ -130,6 +138,7 @@ class Gateway:
         scope: ActionScope | None = None,
         proof: ApprovalProof | None = None,
         required_digest: str | None = None,
+        parent_context: Context | None = None,
     ) -> Server[None]:
         """Construct an in-process MCP endpoint after the host establishes agent identity."""
 
@@ -152,6 +161,9 @@ class Gateway:
             tool = self._tools.get(params.name)
             if tool is None or not self._granted(agent, tool.name):
                 return tool_result("denied")
+            span = trace.get_current_span()
+            span.add_event("grant.allowed")
+            span.set_attribute("orbit.risk_tier", int(tool.tier))
             if tool.tier == RiskTier.HUMAN_ONLY:
                 return tool_result("human_handoff")
             try:
@@ -167,6 +179,7 @@ class Gateway:
                 if not isinstance(classified, RiskTier):
                     return tool_result("classification_failed")
                 tier = max(classified, tier)
+                span.set_attribute("orbit.risk_tier", int(tier))
             if tier == RiskTier.HUMAN_ONLY:
                 return tool_result("human_handoff")
             if required_digest is not None and tier < RiskTier.REVERSIBLE_EXTERNAL:
@@ -210,6 +223,10 @@ class Gateway:
                             ) = await self._approval_ledger.request_review(
                                 scope, document
                             )
+                            span.set_attribute("orbit.decision_id", str(decision_id))
+                            span.add_event(
+                                "review.observed", {"orbit.review_state": state}
+                            )
                             if (
                                 tier == RiskTier.REVERSIBLE_EXTERNAL
                                 and tool.write_handler is not None
@@ -234,6 +251,7 @@ class Gateway:
                                         )
                                     )
                                     if saved_receipt is not None:
+                                        span.add_event("receipt.replayed")
                                         return tool_result(saved_receipt, error=False)
                                     return tool_result("reconciliation_required")
                         except DatabaseError:
@@ -249,6 +267,8 @@ class Gateway:
                 decision = presented.verify(self._approval_key, digest)
                 if decision is None:
                     return tool_result("invalid_approval")
+                span.set_attribute("orbit.decision_id", str(decision))
+                span.add_event("approval.verified")
                 if self._approval_ledger is None:
                     return tool_result("idempotency_required")
                 try:
@@ -290,6 +310,7 @@ class Gateway:
                             ):
                                 return tool_result("reconciliation_required")
                         if receipt is not None:
+                            span.add_event("receipt.available")
                             return tool_result(receipt, error=False)
                         if exists and not claimed:
                             return tool_result("reconciliation_required")
@@ -320,10 +341,12 @@ class Gateway:
                 except DatabaseError:
                     return tool_result("ledger_unavailable")
                 if saved is not None:
+                    span.add_event("receipt.replayed")
                     return tool_result(saved, error=False)
                 if status != "dispatch":
                     return tool_result(status)
                 try:
+                    span.add_event("write.dispatch")
                     receipt = await tool.write_handler(arguments, scope)
                     if not await self._approval_ledger.complete_local(
                         scope, digest, receipt
@@ -331,6 +354,7 @@ class Gateway:
                         return tool_result("reconciliation_required")
                 except Exception:  # noqa: BLE001 - local effect may already exist
                     return tool_result("reconciliation_required")
+                span.add_event("receipt.committed")
                 return tool_result(receipt, error=False)
             try:
                 value = await tool.handler(arguments)
@@ -338,4 +362,33 @@ class Gateway:
                 return tool_result("upstream_failed")
             return tool_result(value, error=False)
 
-        return Server("orbit-gateway", on_list_tools=list_tools, on_call_tool=call_tool)
+        async def traced_call(
+            ctx: ServerRequestContext[None], params: types.CallToolRequestParams
+        ) -> types.CallToolResult:
+            with self._tracer.start_as_current_span(
+                "orbit.gateway.call",
+                context=parent_context,
+                record_exception=False,
+                set_status_on_exception=False,
+            ) as span:
+                if scope is not None:
+                    span.set_attribute("orbit.task_id", str(scope.task_id))
+                    span.set_attribute("orbit.operation_id", str(scope.operation_id))
+                if agent in self._grants:
+                    span.set_attribute("orbit.agent", agent)
+                if params.name in self._tools:
+                    span.set_attribute("orbit.tool", params.name)
+                try:
+                    result = await call_tool(ctx, params)
+                except BaseException:
+                    span.set_status(trace.StatusCode.ERROR)
+                    raise
+                if result.structured_content:
+                    span.set_attribute(
+                        "orbit.outcome", str(result.structured_content["status"])
+                    )
+                return result
+
+        return Server(
+            "orbit-gateway", on_list_tools=list_tools, on_call_tool=traced_call
+        )

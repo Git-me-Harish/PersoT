@@ -18,6 +18,7 @@ dependencies = [
 dev = [
     "httpx2>=2.18.1",
     "mypy>=2.5.0",
+    "opentelemetry-sdk>=1.30,<2",
     "playwright>=1.55,<2",
     "pytest>=9.2.0",
     "ruff>=0.17.8",

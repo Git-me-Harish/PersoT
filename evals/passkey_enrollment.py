@@ -1,13 +1,19 @@
 """Enroll through the operator UI using Chromium's virtual platform authenticator."""
 
 import asyncio
+import json
 import os
 import sys
+from pathlib import Path
 from uuid import UUID, uuid4
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from mcp import Client
+from opentelemetry.sdk.resources import Resource
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from orbit_api.enroll import ORIGIN
 from orbit_api.resume import ResumeApproval
 from orbit_gateway.approvals import ActionScope
@@ -44,6 +50,9 @@ async def review_action(
         writes.append(action.operation_id)
         return "held-14C"
 
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider(resource=Resource({"service.name": "orbit.gateway.eval"}))
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
     gateway = Gateway(
         [
             ToolBinding(
@@ -53,6 +62,7 @@ async def review_action(
         {"travel": frozenset({"hold"})},
         approval_key=key.public_key(),
         approval_ledger=ApprovalLedger(dsn),
+        tracer=provider.get_tracer("orbit.gateway"),
     )
     args = SeatHold(seat="14C", price=400)
     document = scope.review_document("travel", "hold", 2, args.model_dump(), args)
@@ -130,6 +140,51 @@ async def review_action(
                 else:
                     assert resumed.structured_content["review_state"] == "rejected"
         assert writes == ([scope.operation_id] if choice == "Approve" else [])
+        spans = exporter.get_finished_spans()
+        initial_span = spans[0]
+        assert initial_span.context and initial_span.attributes
+        assert initial_span.attributes["orbit.decision_id"] == str(decision)
+        dispatched = [
+            s for s in spans if any(e.name == "write.dispatch" for e in s.events)
+        ]
+        if choice == "Approve":
+            assert len(dispatched) == 1
+            executed = dispatched[0]
+            assert executed.parent and executed.context
+            assert executed.parent.span_id == initial_span.context.span_id
+            assert executed.context.trace_id == initial_span.context.trace_id
+            assert [e.name for e in executed.events] == [
+                "grant.allowed",
+                "approval.verified",
+                "write.dispatch",
+                "receipt.committed",
+            ]
+            assert (
+                sum(any(e.name == "receipt.available" for e in s.events) for s in spans)
+                == 2
+            )
+        else:
+            assert not dispatched
+        for span in spans:
+            assert span.attributes and set(span.attributes) <= {
+                "orbit.task_id",
+                "orbit.operation_id",
+                "orbit.agent",
+                "orbit.tool",
+                "orbit.outcome",
+                "orbit.decision_id",
+                "orbit.risk_tier",
+            }
+            assert span.attributes["orbit.task_id"] == str(scope.task_id)
+            for secret in ("14C", "held-14C", "PRIVATE KEY", "operator_proof"):
+                assert secret not in span.to_json()
+        if output := os.getenv("ORBIT_EVAL_TRACE_DIR"):
+            directory = Path(output)
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / f"{choice.lower()}.json").write_text(
+                json.dumps([json.loads(s.to_json()) for s in spans], indent=2),
+                encoding="utf-8",
+            )
     finally:
         if proc.returncode is None:
             proc.terminate()

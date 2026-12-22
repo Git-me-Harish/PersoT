@@ -4,6 +4,7 @@ import json
 from uuid import UUID
 
 from mcp import Client
+from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from orbit_gateway.approvals import ActionScope, review_digest
 from orbit_gateway.server import Gateway
 from psycopg import AsyncConnection
@@ -22,14 +23,14 @@ class ResumeApproval:
             row = await (
                 await db.execute(
                     "SELECT task_id,operation_id,action_digest,review_document,state,"
-                    "expires_at<=clock_timestamp(),operator_proof IS NOT NULL FROM orbit_approval "
+                    "expires_at<=clock_timestamp(),operator_proof IS NOT NULL,traceparent FROM orbit_approval "
                     "WHERE decision_id=%s",
                     (UUID(decision_id),),
                 )
             ).fetchone()
         if row is None or row[3] is None or review_digest(row[3]) != row[2]:
             return "review_unavailable"
-        task, operation, digest, document, state, expired, signed = row
+        task, operation, digest, document, state, expired, signed, traceparent = row
         if state == "rejected":
             return "rejected"
         if expired:
@@ -45,7 +46,16 @@ class ResumeApproval:
         if action["task"] != str(task) or action["operation"] != str(operation):
             return "review_unavailable"
         async with Client(
-            self.gateway.for_agent(action["agent"], scope=scope, required_digest=digest)
+            self.gateway.for_agent(
+                action["agent"],
+                scope=scope,
+                required_digest=digest,
+                parent_context=TraceContextTextMapPropagator().extract(
+                    {"traceparent": traceparent}
+                )
+                if traceparent
+                else None,
+            )
         ) as client:
             result = await client.call_tool(action["tool"], action["input"])
             return str(result.structured_content["status"])
