@@ -4,6 +4,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum, IntEnum
 from importlib.resources import files
+from uuid import UUID
 
 from cedarpy import PolicySet, is_authorized
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -57,6 +58,24 @@ def tool_result(message: str, *, error: bool = True) -> types.CallToolResult:
         structured_content={"status": message if error else "ok"},
         is_error=error,
     )
+
+
+async def dispatch_approved(
+    ledger: ApprovalLedger,
+    decision: UUID,
+    tool: ToolBinding,
+    arguments: ToolArguments,
+    scope: ActionScope,
+) -> types.CallToolResult:
+    if tool.write_handler is None:
+        return tool_result("write_intent_recorded")
+    try:
+        receipt = await tool.write_handler(arguments, scope)
+        if not await ledger.complete(decision, receipt):
+            return tool_result("reconciliation_required")
+    except Exception:  # noqa: BLE001 - provider outcome may already be committed
+        return tool_result("reconciliation_required")
+    return tool_result(receipt, error=False)
 
 
 class Gateway:
@@ -174,6 +193,32 @@ class Gateway:
                             ) = await self._approval_ledger.request_review(
                                 scope, document
                             )
+                            if (
+                                tier == RiskTier.REVERSIBLE_EXTERNAL
+                                and tool.write_handler is not None
+                            ):
+                                if (
+                                    state == "pending"
+                                    and await self._approval_ledger.claim_standing(
+                                        decision_id, scope, document
+                                    )
+                                ):
+                                    return await dispatch_approved(
+                                        self._approval_ledger,
+                                        decision_id,
+                                        tool,
+                                        arguments,
+                                        scope,
+                                    )
+                                if state == "claimed":
+                                    saved_receipt = (
+                                        await self._approval_ledger.standing_result(
+                                            decision_id
+                                        )
+                                    )
+                                    if saved_receipt is not None:
+                                        return tool_result(saved_receipt, error=False)
+                                    return tool_result("reconciliation_required")
                         except DatabaseError:
                             return tool_result("ledger_unavailable")
                         prompt.structured_content.update(
@@ -232,15 +277,9 @@ class Gateway:
                     return tool_result("ledger_unavailable")
                 if not claimed:
                     return tool_result("approval_unavailable")
-                if tool.write_handler is None:
-                    return tool_result("write_intent_recorded")
-                try:
-                    receipt = await tool.write_handler(arguments, scope)
-                    if not await self._approval_ledger.complete(decision, receipt):
-                        return tool_result("reconciliation_required")
-                except Exception:  # noqa: BLE001 - provider outcome may already be committed
-                    return tool_result("reconciliation_required")
-                return tool_result(receipt, error=False)
+                return await dispatch_approved(
+                    self._approval_ledger, decision, tool, arguments, scope
+                )
             if tier == RiskTier.LOCAL_WRITE:
                 if (
                     scope is None

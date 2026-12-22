@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from time import time
 from uuid import UUID, uuid4
@@ -222,6 +223,86 @@ def test_local_write_replay_and_uncertain_result(tmp_path: Path) -> None:
     if not (conninfo := os.getenv("ORBIT_TEST_DB_DSN")):
         pytest.skip("Requires a disposable PostgreSQL approval ledger")
     asyncio.run(check_local_write(conninfo, tmp_path / "notes"))
+
+
+def test_expiring_standing_rules() -> None:
+    if not (conninfo := os.getenv("ORBIT_TEST_DB_DSN")):
+        pytest.skip("Requires a disposable PostgreSQL approval ledger")
+    asyncio.run(check_standing_rules(conninfo))
+
+
+async def check_standing_rules(conninfo: str) -> None:
+    ledger = ApprovalLedger(conninfo)
+    scope = ActionScope(uuid4(), uuid4(), "travel-v1")
+    calls: list[UUID] = []
+
+    async def read(args: ToolArguments) -> str:
+        raise AssertionError("Unexpected read handler")
+
+    async def hold(args: ToolArguments, target: ActionScope) -> str:
+        calls.append(target.operation_id)
+        return "held"
+
+    gateway = Gateway(
+        [
+            ToolBinding(
+                "hold", Hold, read, RiskTier.REVERSIBLE_EXTERNAL, write_handler=hold
+            )
+        ],
+        {"travel": frozenset({"hold"})},
+        approval_ledger=ledger,
+    )
+
+    async def invoke(target: ActionScope, price: int = 400) -> dict[str, object]:
+        async with Client(gateway.for_agent("travel", scope=target)) as client:
+            result = await client.call_tool("hold", {"price": price, "seat": "14C"})
+            return dict(result.structured_content)
+
+    review = await invoke(scope)
+    decision = UUID(str(review["decision_id"]))
+    rejected_scope = replace(scope, operation_id=uuid4())
+    rejected_review = await invoke(rejected_scope)
+    expires = datetime.now(UTC) + timedelta(minutes=5)
+    with pytest.raises(ValueError):
+        await ledger.create_standing_rule(decision, expires)
+    async with await AsyncConnection.connect(conninfo) as connection:
+        await connection.execute(
+            "SELECT orbit_settle_approval(%s,%s,true)",
+            (decision, str(review["action_digest"])),
+        )
+        await connection.execute(
+            "SELECT orbit_settle_approval(%s,%s,false)",
+            (
+                UUID(str(rejected_review["decision_id"])),
+                str(rejected_review["action_digest"]),
+            ),
+        )
+    rule = await ledger.create_standing_rule(decision, expires)
+    assert (await invoke(rejected_scope))["review_state"] == "rejected"
+    operation = replace(scope, operation_id=uuid4())
+    assert (await invoke(operation, 401))["status"] == "approval_required"
+    assert (await invoke(replace(operation, task_id=uuid4())))[
+        "status"
+    ] == "approval_required"
+    assert (await invoke(replace(operation, configuration_revision="v2")))[
+        "status"
+    ] == "approval_required"
+    assert (await invoke(operation))["status"] == "ok"
+    assert (await invoke(operation))["status"] == "ok"
+    await ledger.revoke_standing_rule(rule)
+    assert (await invoke(replace(scope, operation_id=uuid4())))[
+        "status"
+    ] == "approval_required"
+    expired = await ledger.create_standing_rule(decision, expires)
+    async with await AsyncConnection.connect(conninfo) as connection:
+        await connection.execute(
+            "UPDATE orbit_standing_rule SET expires_at=now() WHERE rule_id=%s",
+            (expired,),
+        )
+    assert (await invoke(replace(scope, operation_id=uuid4())))[
+        "status"
+    ] == "approval_required"
+    assert calls == [operation.operation_id]
 
 
 async def check_local_write(conninfo: str, notes: Path) -> None:

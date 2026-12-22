@@ -16,6 +16,16 @@ CREATE TABLE IF NOT EXISTS orbit_approval (
 
 -- Multiple reviews can exist after edits. At most one can authorize this operation.
 ALTER TABLE orbit_approval ADD COLUMN IF NOT EXISTS review_document text;
+CREATE TABLE IF NOT EXISTS orbit_standing_rule (
+    rule_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    source_decision uuid NOT NULL REFERENCES orbit_approval(decision_id),
+    scope_digest text NOT NULL,
+    expires_at timestamptz NOT NULL,
+    revoked_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS orbit_active_rule_scope ON orbit_standing_rule(scope_digest)
+    WHERE revoked_at IS NULL;
+ALTER TABLE orbit_approval ADD COLUMN IF NOT EXISTS rule_id uuid REFERENCES orbit_standing_rule(rule_id);
 CREATE UNIQUE INDEX IF NOT EXISTS orbit_review_per_action
     ON orbit_approval (task_id, operation_id, action_digest) WHERE review_document IS NOT NULL;
 
