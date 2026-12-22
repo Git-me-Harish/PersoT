@@ -282,6 +282,7 @@ class Gateway:
                             decision, scope, digest
                         )
                         if unresolved and tool.lookup_receipt is not None:
+                            span.add_event("recovery.lookup")
                             try:
                                 outcome = await tool.lookup_receipt(arguments, scope)
                             except Exception:  # noqa: BLE001 - leave the intent pending
@@ -300,8 +301,11 @@ class Gateway:
                                 ):
                                     return tool_result("invalid_approval")
                                 claimed = True
+                                span.add_event("recovery.reserved")
                             else:
                                 receipt = outcome
+                                if receipt is not None:
+                                    span.add_event("recovery.receipt_found")
                             if (
                                 receipt is not None
                                 and not await self._approval_ledger.complete(

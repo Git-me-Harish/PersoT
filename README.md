@@ -96,7 +96,9 @@ Run `uv run --locked pytest -q tests/test_gateway_credentials.py` for the offlin
 
 Task intake records a submission span and stores its W3C traceparent in the accepted planning workflow memo. Idempotent retries link to the original submission. Trusted workers can restore the parent with `task_trace_context(client, task_id)` and pass it to `gateway.for_agent`.
 
-The gateway emits an OpenTelemetry span for each MCP tool call. Configure the host tracer provider or pass a tracer to `Gateway`. The gateway records task and operation IDs, registered names, risk tier, decision ID, and outcome. The operator settlement span inherits the original review context. A committed decision carries its span context to the resumed worker in the same transaction. Existing reviews without settlement context fall back to the original gateway span. CI publishes `approval-traces` with the simulated approve and reject runs, including dispatch and receipt events. Production exporter configuration belongs to the deployment.
+The gateway emits an OpenTelemetry span for each MCP tool call. Configure the host tracer provider or pass a tracer to `Gateway`. The gateway records task and operation IDs, registered names, risk tier, decision ID, and outcome. The operator settlement span inherits the original review context. A committed decision carries its span context to the resumed worker in the same transaction. Existing reviews without settlement context fall back to the original gateway span. CI publishes `approval-traces` with the simulated approve and reject runs, including dispatch and receipt events. The same artifact includes four worker-loss traces. The supervising test records confirmed process exit and checks the committed database intent. Replacement workers export their actual gateway spans, and a separate inventory query verifies the final hold. A killed process can lose its unfinished span.
+
+Production exporter configuration belongs to the deployment.
 
 #### Enroll a local operator passkey
 
