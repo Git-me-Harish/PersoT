@@ -3,26 +3,35 @@
 import asyncio
 import json
 import os
+import sqlite3
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import UUID, uuid4
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from httpx2 import ASGITransport, AsyncClient
 from mcp import Client
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import ConsoleSpanExporter, SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from orbit_api.app import create_app, task_trace_context
 from orbit_api.enroll import ORIGIN
 from orbit_api.enroll import main as operator_main
 from orbit_api.resume import ResumeApproval
 from orbit_gateway.approvals import ActionScope
 from orbit_gateway.ledger import ApprovalLedger
 from orbit_gateway.server import Gateway, RiskTier, ToolArguments, ToolBinding
+from orbit_schemas import Plan, PlanStep
+from orbit_schemas.decisions import UpdatePlan
 from orbit_workflows.approval import ApprovalWait
+from orbit_workflows.planning import PlannerRequest, PlanningWorkflow
 from playwright.async_api import Page, async_playwright
 from psycopg import AsyncConnection
+from temporalio import activity
+from temporalio.contrib.pydantic import pydantic_data_converter
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
@@ -33,27 +42,78 @@ class SeatHold(ToolArguments):
 
 
 async def review_action(
-    dsn: str, page: Page, choice: str, env: WorkflowEnvironment
+    dsn: str, page: Page, choice: str, env: WorkflowEnvironment, inventory: Path
 ) -> None:
-    scope = ActionScope(uuid4(), uuid4(), "travel-v1")
     key = Ed25519PrivateKey.generate()
     pem = key.private_bytes(
         serialization.Encoding.PEM,
         serialization.PrivateFormat.PKCS8,
         serialization.NoEncryption(),
     ).decode()
-    writes: list[UUID] = []
+    with sqlite3.connect(inventory) as store:
+        store.execute(
+            "CREATE TABLE holds(task TEXT,operation TEXT,seat TEXT,price INTEGER)"
+        )
 
     async def read(args: ToolArguments) -> str:
         raise AssertionError("Read handler reached for a write")
 
     async def hold(args: ToolArguments, action: ActionScope) -> str:
-        writes.append(action.operation_id)
+        assert isinstance(args, SeatHold)
+        with sqlite3.connect(inventory) as store:
+            store.execute(
+                "INSERT INTO holds VALUES (?,?,?,?)",
+                (str(action.task_id), str(action.operation_id), args.seat, args.price),
+            )
         return "held-14C"
 
     exporter = InMemorySpanExporter()
     provider = TracerProvider(resource=Resource({"service.name": "orbit.gateway.eval"}))
     provider.add_span_processor(SimpleSpanProcessor(exporter))
+    queue = f"travel-plan-{uuid4()}"
+    app = create_app(env.client, queue=queue, tracer=provider.get_tracer("orbit.api"))
+
+    @activity.defn(name="orbit.planner.decide.v1")
+    async def plan(request: PlannerRequest) -> str:
+        return UpdatePlan(
+            kind="update_plan",
+            plan=Plan(
+                steps=[PlanStep(id="hold", agent_type="travel", task=request.task)]
+            ),
+        ).model_dump_json()
+
+    async with (
+        Worker(
+            env.client,
+            task_queue=queue,
+            workflows=[PlanningWorkflow],
+            activities=[plan],
+        ),
+        AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://localhost"
+        ) as http,
+    ):
+        headers = {"Idempotency-Key": str(uuid4())}
+        body = {
+            "text": "Hold seat 14C",
+            "acceptance_criteria": ["Verify the seat hold"],
+        }
+        first = await http.post("/v1/tasks", headers=headers, json=body)
+        assert first.status_code == 202
+        task_id = UUID(first.json()["id"])
+        parent = await task_trace_context(env.client, task_id)
+        assert parent is not None
+        again = await http.post("/v1/tasks", headers=headers, json=body)
+        assert again.status_code == 202 and again.json() == first.json()
+        await asyncio.wait_for(
+            env.client.get_workflow_handle(str(task_id)).result(), 30
+        )
+        status = await http.get(first.headers["Location"])
+        assert (
+            status.json()["planning_result"]["plan"]["steps"][0]["agent_type"]
+            == "travel"
+        )
+    scope = ActionScope(task_id, uuid4(), "travel-v1")
     gateway = Gateway(
         [
             ToolBinding(
@@ -67,7 +127,10 @@ async def review_action(
     )
     args = SeatHold(seat="14C", price=400)
     document = scope.review_document("travel", "hold", 2, args.model_dump(), args)
-    async with Client(gateway.for_agent("travel", scope=scope)) as client:
+    restored = await task_trace_context(env.client, task_id)
+    async with Client(
+        gateway.for_agent("travel", scope=scope, parent_context=restored)
+    ) as client:
         initial = await client.call_tool("hold", args.model_dump())
         assert initial.structured_content["status"] == "approval_required"
         decision = UUID(initial.structured_content["decision_id"])
@@ -144,7 +207,9 @@ async def review_action(
                 )
             ).fetchone()
             assert row == ("claimed" if choice == "Approve" else "rejected", True)
-        async with Client(gateway.for_agent("travel", scope=scope)) as client:
+        async with Client(
+            gateway.for_agent("travel", scope=scope, parent_context=restored)
+        ) as client:
             changed_call = await client.call_tool("hold", {"seat": "14C", "price": 401})
             assert changed_call.structured_content["status"] == "approval_required"
             for _ in range(2):
@@ -154,9 +219,39 @@ async def review_action(
                     assert resumed.content[0].model_dump()["text"] == "held-14C"
                 else:
                     assert resumed.structured_content["review_state"] == "rejected"
-        assert writes == ([scope.operation_id] if choice == "Approve" else [])
+        with provider.get_tracer("orbit.eval").start_as_current_span(
+            "orbit.provider.verify",
+            context=restored,
+            record_exception=False,
+            set_status_on_exception=False,
+            attributes={
+                "orbit.task_id": str(scope.task_id),
+                "orbit.operation_id": str(scope.operation_id),
+            },
+        ) as verification:
+            with sqlite3.connect(inventory) as store:
+                holds = store.execute(
+                    "SELECT task,operation,seat,price FROM holds"
+                ).fetchall()
+            assert holds == (
+                [(str(scope.task_id), str(scope.operation_id), "14C", 400)]
+                if choice == "Approve"
+                else []
+            )
+            verification.set_attribute(
+                "orbit.outcome", "one_hold" if holds else "no_hold"
+            )
         spans = exporter.get_finished_spans()
-        initial_span = spans[0]
+        intake, retry, initial_span = spans[:3]
+        assert intake.name == retry.name == "orbit.task.submit"
+        assert intake.attributes and intake.attributes["orbit.outcome"] == "accepted"
+        assert retry.attributes and retry.attributes["orbit.outcome"] == "replayed"
+        assert initial_span.parent and intake.context
+        assert (
+            len(retry.links) == 1
+            and retry.links[0].context.span_id == intake.context.span_id
+        )
+        assert initial_span.parent.span_id == intake.context.span_id
         assert initial_span.context and initial_span.attributes
         settlement = json.loads(await asyncio.wait_for(proc.stdout.readline(), 10))
         assert settlement["name"] == "orbit.operator.settle"
@@ -279,9 +374,14 @@ async def verify() -> None:
             assert closed.status == 410
             process.terminate()
             await process.wait()
-            async with await WorkflowEnvironment.start_local() as env:
-                for choice in ("Approve", "Reject"):
-                    await review_action(dsn, page, choice, env)
+            async with await WorkflowEnvironment.start_local(
+                data_converter=pydantic_data_converter
+            ) as env:
+                with TemporaryDirectory() as directory:
+                    for choice in ("Approve", "Reject"):
+                        await review_action(
+                            dsn, page, choice, env, Path(directory) / f"{choice}.sqlite"
+                        )
             await browser.close()
         async with await AsyncConnection.connect(dsn) as db:
             row = await (

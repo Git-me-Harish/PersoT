@@ -9,6 +9,9 @@ from typing import Annotated, Literal
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from fastapi import FastAPI, Header, HTTPException, Response
+from opentelemetry import trace
+from opentelemetry.context import Context
+from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from orbit_kernel.budgets import WorkflowBudget
 from orbit_schemas import NonBlank, TaskSpec
 from orbit_workflows.planning import PlanningInput, PlanningResult, PlanningWorkflow
@@ -41,8 +44,22 @@ class PlanningStatus(Receipt):
     planning_result: PlanningResult | None = None
 
 
+async def task_trace_context(client: Client, task_id: UUID) -> Context | None:
+    """Restore the context from the original accepted task on a trusted worker."""
+    description = await client.get_workflow_handle(str(task_id)).describe(
+        rpc_timeout=RPC_TIMEOUT
+    )
+    parent = await description.memo_value("orbit_traceparent", None, type_hint=str)
+    if description.workflow_type != "orbit.plan.v1" or not parent:
+        return None
+    return TraceContextTextMapPropagator().extract({"traceparent": parent})
+
+
 def create_app(
-    client: Client | None = None, *, queue: str = "orbit-planning"
+    client: Client | None = None,
+    *,
+    queue: str = "orbit-planning",
+    tracer: trace.Tracer | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -55,6 +72,7 @@ def create_app(
         yield
 
     app = FastAPI(title="Orbit task intake", lifespan=lifespan)
+    intake_tracer = tracer if tracer is not None else trace.get_tracer("orbit.api")
 
     def runtime() -> Client:
         if client is None:
@@ -90,7 +108,31 @@ def create_app(
             max_tokens_per_call=0,
             max_cost_microusd_per_call=0,
         )
+        with intake_tracer.start_as_current_span(
+            "orbit.task.submit",
+            attributes={"orbit.task_id": str(task_id)},
+            record_exception=False,
+            set_status_on_exception=False,
+        ) as span:
+            try:
+                outcome = await start_planning(task_id, digest, inputs)
+            except HTTPException as exc:
+                span.set_attribute(
+                    "orbit.outcome",
+                    "conflict" if exc.status_code == 409 else "unavailable",
+                )
+                raise
+            span.set_attribute("orbit.outcome", outcome)
+        response.headers["Location"] = f"/v1/tasks/{task_id}"
+        return Receipt(id=task_id)
+
+    async def start_planning(task_id: UUID, digest: str, inputs: PlanningInput) -> str:
         service = runtime()
+        carrier: dict[str, str] = {}
+        TraceContextTextMapPropagator().inject(carrier)
+        memo = {"orbit_request_digest": digest}
+        if "traceparent" in carrier:
+            memo["orbit_traceparent"] = carrier["traceparent"]
         try:
             try:
                 await service.start_workflow(
@@ -102,9 +144,10 @@ def create_app(
                     execution_timeout=timedelta(
                         milliseconds=inputs.budget.wall_time_ms
                     ),
-                    memo={"orbit_request_digest": digest},
+                    memo=memo,
                     rpc_timeout=RPC_TIMEOUT,
                 )
+                return "accepted"
             except WorkflowAlreadyStartedError:
                 existing = await service.get_workflow_handle(str(task_id)).describe(
                     rpc_timeout=RPC_TIMEOUT
@@ -118,12 +161,20 @@ def create_app(
                     raise HTTPException(
                         409, "Idempotency-Key already used for a different task"
                     ) from None
+                parent = await existing.memo_value(
+                    "orbit_traceparent", None, type_hint=str
+                )
+                if parent:
+                    original = trace.get_current_span(
+                        TraceContextTextMapPropagator().extract({"traceparent": parent})
+                    ).get_span_context()
+                    if original.is_valid:
+                        trace.get_current_span().add_link(original)
+                return "replayed"
         except RPCError as exc:
             raise HTTPException(
                 503, "Temporal is unavailable; retry with the same Idempotency-Key"
             ) from exc
-        response.headers["Location"] = f"/v1/tasks/{task_id}"
-        return Receipt(id=task_id)
 
     @app.get("/v1/tasks/{task_id}")
     async def lookup(task_id: UUID) -> PlanningStatus:
