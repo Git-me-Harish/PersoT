@@ -1,5 +1,18 @@
 BEGIN;
 
+CREATE TABLE IF NOT EXISTS orbit_operator_identity (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    user_handle uuid NOT NULL DEFAULT gen_random_uuid()
+);
+INSERT INTO orbit_operator_identity DEFAULT VALUES ON CONFLICT DO NOTHING;
+CREATE TABLE IF NOT EXISTS orbit_operator_passkey (
+    credential_id bytea PRIMARY KEY,
+    public_key bytea NOT NULL,
+    sign_count bigint NOT NULL,
+    registered_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    revoked_at timestamptz
+);
+
 CREATE TABLE IF NOT EXISTS orbit_approval (
     decision_id uuid PRIMARY KEY,
     task_id uuid NOT NULL,

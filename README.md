@@ -94,6 +94,10 @@ Run `uv run --locked pytest -q tests/test_gateway_credentials.py` for the offlin
 
 ### Exact-action approval proofs
 
+#### Enroll a local operator passkey
+
+Apply `infra/compose/approval-ledger.sql` to the operator database. Supply its connection string as `ORBIT_OPERATOR_DB_DSN` through the host's secret manager and run `uv run --locked python -m orbit_api.enroll` on that host. Open the private link printed in the terminal in a current Chrome browser on the same machine, choose **Create passkey**, and complete the device prompt. The service listens on loopback port 8765 and accepts one registration within five minutes. Stop it with Ctrl+C after enrollment. This registers the operator credential for the localhost deployment. Approval signing and the review inbox require the subsequent authentication flow.
+
 The trusted operator service can create an expiring standing rule from an explicitly approved Tier 2 review using `ApprovalLedger.create_standing_rule(decision_id, expires)`. The rule permits new operations only within the same task, agent, tool, configuration revision and exact submitted and validated arguments. Each admitted operation records the rule ID and claims its write intent in one transaction. Revoke the rule with `revoke_standing_rule(rule_id)`. Rule management is internal until the authenticated operator interface is connected.
 
 For a tier 2 or 3 call, the trusted host can bind an MCP endpoint to a task ID, operation ID and tool configuration revision. The gateway returns an action digest covering that scope, agent, tool, effective tier and arguments. Change the configuration revision when a tool changes destination or behavior.

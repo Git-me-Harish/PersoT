@@ -39,3 +39,4 @@ jobs:
           export ORBIT_TEST_DB_DSN="postgresql://orbit:$ORBIT_DEV_DB_PASSWORD@localhost/orbit"
           uv run --locked pytest -q tests/test_approvals.py
           uv run --locked python evals/write_recovery.py
+          uv run --locked python evals/passkey_enrollment.py
