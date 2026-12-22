@@ -7,7 +7,7 @@ from uuid import UUID
 
 from psycopg import AsyncConnection
 
-from .approvals import MAX_LIFETIME_SECONDS, ActionScope, review_digest
+from .approvals import MAX_LIFETIME_SECONDS, ActionScope, ApprovalProof, review_digest
 
 
 def standing_scope(document: str) -> str:
@@ -23,6 +23,21 @@ def standing_scope(document: str) -> str:
 @dataclass(frozen=True)
 class ApprovalLedger:
     conninfo: str = field(repr=False)
+
+    async def operator_proof(
+        self, scope: ActionScope, digest: str
+    ) -> ApprovalProof | None:
+        async with await AsyncConnection.connect(self.conninfo) as connection:
+            row = await (
+                await connection.execute(
+                    "SELECT a.operator_proof FROM orbit_approval a JOIN orbit_operator_passkey p "
+                    "ON a.operator_credential=p.credential_id WHERE a.task_id=%s AND a.operation_id=%s "
+                    "AND a.action_digest=%s AND a.state IN ('approved','claimed') AND p.revoked_at IS NULL "
+                    "AND a.expires_at>clock_timestamp() AND a.operator_proof IS NOT NULL",
+                    (scope.task_id, scope.operation_id, digest),
+                )
+            ).fetchone()
+            return ApprovalProof(row[0]) if row else None
 
     async def create_standing_rule(self, source: UUID, expires: datetime) -> UUID:
         """Trusted operator service only. A rule applies to identical actions in this task."""

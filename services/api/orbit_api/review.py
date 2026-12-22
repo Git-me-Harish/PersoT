@@ -3,10 +3,13 @@
 import asyncio
 import hashlib
 from collections.abc import Callable
+from time import time
 from uuid import UUID
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
+from orbit_gateway.approvals import MAX_LIFETIME_SECONDS, sign_approval
 from psycopg import AsyncConnection
 from webauthn import (
     generate_authentication_options,
@@ -64,6 +67,7 @@ def add_routes(
     origin: str,
     authorize: Callable[[Request], None],
     headers: dict[str, str],
+    signing_key: Ed25519PrivateKey | None = None,
 ) -> None:
     pending: tuple[bytes, str, bool] | None = None
     lock = asyncio.Lock()
@@ -158,9 +162,30 @@ def add_routes(
                 ).fetchone()
                 if result != (True,):
                     raise HTTPException(409, "Decision has expired or settled")
+                token = None
+                if approved and signing_key is not None:
+                    expiry = await (
+                        await db.execute(
+                            "SELECT expires_at FROM orbit_approval WHERE decision_id=%s",
+                            (decision,),
+                        )
+                    ).fetchone()
+                    assert expiry is not None
+                    try:
+                        token = sign_approval(
+                            signing_key,
+                            action_digest=digest,
+                            decision_id=decision,
+                            expires_at=min(
+                                int(expiry[0].timestamp()),
+                                int(time()) + MAX_LIFETIME_SECONDS,
+                            ),
+                        )
+                    except ValueError:
+                        raise HTTPException(409, "Approval expired") from None
                 await db.execute(
-                    "UPDATE orbit_approval SET operator_credential=%s WHERE decision_id=%s",
-                    (credential.raw_id, decision),
+                    "UPDATE orbit_approval SET operator_credential=%s,operator_proof=%s WHERE decision_id=%s",
+                    (credential.raw_id, token, decision),
                 )
                 await db.execute(
                     "UPDATE orbit_operator_passkey SET sign_count=%s WHERE credential_id=%s",

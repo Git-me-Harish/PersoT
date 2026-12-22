@@ -1,42 +1,76 @@
 """Enroll through the operator UI using Chromium's virtual platform authenticator."""
 
 import asyncio
-import hashlib
-import json
 import os
 import sys
-from uuid import uuid4
+from uuid import UUID, uuid4
 
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from mcp import Client
 from orbit_api.enroll import ORIGIN
+from orbit_api.resume import ResumeApproval
+from orbit_gateway.approvals import ActionScope
+from orbit_gateway.ledger import ApprovalLedger
+from orbit_gateway.server import Gateway, RiskTier, ToolArguments, ToolBinding
+from orbit_workflows.approval import ApprovalWait
 from playwright.async_api import Page, async_playwright
 from psycopg import AsyncConnection
+from temporalio.testing import WorkflowEnvironment
+from temporalio.worker import Worker
 
 
-async def review_action(dsn: str, page: Page, choice: str) -> None:
-    decision, task, operation = uuid4(), uuid4(), uuid4()
-    document = json.dumps(
-        {
-            "task": str(task),
-            "operation": str(operation),
-            "agent": "travel",
-            "tool": "hold",
-            "input": {"seat": "14C", "price": 400},
-        }
+class SeatHold(ToolArguments):
+    seat: str
+    price: int
+
+
+async def review_action(
+    dsn: str, page: Page, choice: str, env: WorkflowEnvironment
+) -> None:
+    scope = ActionScope(uuid4(), uuid4(), "travel-v1")
+    key = Ed25519PrivateKey.generate()
+    pem = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ).decode()
+    writes: list[UUID] = []
+
+    async def read(args: ToolArguments) -> str:
+        raise AssertionError("Read handler reached for a write")
+
+    async def hold(args: ToolArguments, action: ActionScope) -> str:
+        writes.append(action.operation_id)
+        return "held-14C"
+
+    gateway = Gateway(
+        [
+            ToolBinding(
+                "hold", SeatHold, read, RiskTier.REVERSIBLE_EXTERNAL, write_handler=hold
+            )
+        ],
+        {"travel": frozenset({"hold"})},
+        approval_key=key.public_key(),
+        approval_ledger=ApprovalLedger(dsn),
     )
-    digest = hashlib.sha256(document.encode()).hexdigest()
-    async with await AsyncConnection.connect(dsn) as db:
-        await db.execute(
-            "INSERT INTO orbit_approval(decision_id,task_id,operation_id,action_digest,"
-            "expires_at,review_document) VALUES(%s,%s,%s,%s,now()+interval '2 minutes',%s)",
-            (decision, task, operation, digest, document),
-        )
+    args = SeatHold(seat="14C", price=400)
+    document = scope.review_document("travel", "hold", 2, args.model_dump(), args)
+    async with Client(gateway.for_agent("travel", scope=scope)) as client:
+        initial = await client.call_tool("hold", args.model_dump())
+        assert initial.structured_content["status"] == "approval_required"
+        decision = UUID(initial.structured_content["decision_id"])
     proc = await asyncio.create_subprocess_exec(
         sys.executable,
         "-m",
         "orbit_api.enroll",
         "--review",
         str(decision),
-        env={**os.environ, "ORBIT_OPERATOR_DB_DSN": dsn},
+        env={
+            **os.environ,
+            "ORBIT_OPERATOR_DB_DSN": dsn,
+            "ORBIT_APPROVAL_SIGNING_KEY_PEM": pem,
+        },
         stdout=asyncio.subprocess.PIPE,
     )
     try:
@@ -55,10 +89,26 @@ async def review_action(dsn: str, page: Page, choice: str) -> None:
             ORIGIN + "/options/approve", headers=headers, data={"digest": "wrong"}
         )
         assert changed.status == 409
-        await page.get_by_role("button", name=choice, exact=True).click()
-        await page.get_by_text(
-            "Action approved." if choice == "Approve" else "Action rejected."
-        ).wait_for(timeout=15000)
+        resume = ResumeApproval(dsn, gateway, scope.configuration_revision)
+        async with Worker(
+            env.client,
+            task_queue=str(decision),
+            workflows=[ApprovalWait],
+            activities=[resume.resume],
+        ):
+            waiting = await env.client.start_workflow(
+                ApprovalWait.run,
+                str(decision),
+                id=f"review-{decision}",
+                task_queue=str(decision),
+            )
+            await page.get_by_role("button", name=choice, exact=True).click()
+            await page.get_by_text(
+                "Action approved." if choice == "Approve" else "Action rejected."
+            ).wait_for(timeout=15000)
+            assert await asyncio.wait_for(waiting.result(), 30) == (
+                "ok" if choice == "Approve" else "rejected"
+            )
         replay = await page.request.post(ORIGIN + "/finish", headers=headers, data={})
         assert replay.status == 409
         async with await AsyncConnection.connect(dsn) as db:
@@ -68,7 +118,18 @@ async def review_action(dsn: str, page: Page, choice: str) -> None:
                     (decision,),
                 )
             ).fetchone()
-            assert row == ("approved" if choice == "Approve" else "rejected", True)
+            assert row == ("claimed" if choice == "Approve" else "rejected", True)
+        async with Client(gateway.for_agent("travel", scope=scope)) as client:
+            changed_call = await client.call_tool("hold", {"seat": "14C", "price": 401})
+            assert changed_call.structured_content["status"] == "approval_required"
+            for _ in range(2):
+                resumed = await client.call_tool("hold", args.model_dump())
+                if choice == "Approve":
+                    assert resumed.structured_content == {"status": "ok"}
+                    assert resumed.content[0].model_dump()["text"] == "held-14C"
+                else:
+                    assert resumed.structured_content["review_state"] == "rejected"
+        assert writes == ([scope.operation_id] if choice == "Approve" else [])
     finally:
         if proc.returncode is None:
             proc.terminate()
@@ -126,8 +187,9 @@ async def verify() -> None:
             assert closed.status == 410
             process.terminate()
             await process.wait()
-            for choice in ("Approve", "Reject"):
-                await review_action(dsn, page, choice)
+            async with await WorkflowEnvironment.start_local() as env:
+                for choice in ("Approve", "Reject"):
+                    await review_action(dsn, page, choice, env)
             await browser.close()
         async with await AsyncConnection.connect(dsn) as db:
             row = await (

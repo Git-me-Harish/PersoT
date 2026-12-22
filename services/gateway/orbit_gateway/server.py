@@ -129,6 +129,7 @@ class Gateway:
         *,
         scope: ActionScope | None = None,
         proof: ApprovalProof | None = None,
+        required_digest: str | None = None,
     ) -> Server[None]:
         """Construct an in-process MCP endpoint after the host establishes agent identity."""
 
@@ -168,6 +169,8 @@ class Gateway:
                 tier = max(classified, tier)
             if tier == RiskTier.HUMAN_ONLY:
                 return tool_result("human_handoff")
+            if required_digest is not None and tier < RiskTier.REVERSIBLE_EXTERNAL:
+                return tool_result("review_changed")
             if tier >= RiskTier.REVERSIBLE_EXTERNAL:
                 if scope is None:
                     return tool_result("approval_required")
@@ -178,7 +181,21 @@ class Gateway:
                     digest = review_digest(document)
                 except (TypeError, ValueError):
                     return tool_result("invalid_arguments")
-                if proof is None:
+                if required_digest is not None and required_digest != digest:
+                    return tool_result("review_changed")
+                presented = proof
+                if (
+                    presented is None
+                    and self._approval_ledger is not None
+                    and self._approval_key is not None
+                ):
+                    try:
+                        presented = await self._approval_ledger.operator_proof(
+                            scope, digest
+                        )
+                    except DatabaseError:
+                        return tool_result("ledger_unavailable")
+                if presented is None:
                     prompt = tool_result("approval_required")
                     prompt.structured_content = {
                         "status": "approval_required",
@@ -229,7 +246,7 @@ class Gateway:
                     return prompt
                 if self._approval_key is None:
                     return tool_result("invalid_approval")
-                decision = proof.verify(self._approval_key, digest)
+                decision = presented.verify(self._approval_key, digest)
                 if decision is None:
                     return tool_result("invalid_approval")
                 if self._approval_ledger is None:
@@ -257,7 +274,10 @@ class Gateway:
                                     )
                                 ):
                                     return tool_result("reconciliation_required")
-                                if proof.verify(self._approval_key, digest) != decision:
+                                if (
+                                    presented.verify(self._approval_key, digest)
+                                    != decision
+                                ):
                                     return tool_result("invalid_approval")
                                 claimed = True
                             else:
