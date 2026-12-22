@@ -533,6 +533,7 @@ version = "0.1.0"
 source = { editable = "services/api" }
 dependencies = [
     { name = "fastapi" },
+    { name = "orbit-gateway" },
     { name = "orbit-kernel" },
     { name = "orbit-schemas" },
     { name = "orbit-workflows" },
@@ -545,6 +546,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "fastapi", specifier = ">=0.115" },
+    { name = "orbit-gateway", editable = "services/gateway" },
     { name = "orbit-kernel", editable = "services/kernel" },
     { name = "orbit-schemas", editable = "packages/schemas" },
     { name = "orbit-workflows", editable = "services/workflows" },

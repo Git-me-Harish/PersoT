@@ -11,12 +11,14 @@ dependencies = [
     "temporalio>=1.38,<2",
     "webauthn>=2.2,<3",
     "psycopg[binary]>=3.2,<4",
+    "orbit-gateway",
 ]
 
 [tool.uv.sources]
 orbit-workflows = { workspace = true }
 orbit-kernel = { workspace = true }
 orbit-schemas = { workspace = true }
+orbit-gateway = { workspace = true }
 
 [build-system]
 requires = ["uv_build>=0.10,<0.11"]

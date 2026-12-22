@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS orbit_approval (
 -- Multiple reviews can exist after edits. At most one can authorize this operation.
 ALTER TABLE orbit_approval ADD COLUMN IF NOT EXISTS review_document text;
 ALTER TABLE orbit_approval ADD COLUMN IF NOT EXISTS operator_credential bytea REFERENCES orbit_operator_passkey(credential_id);
+ALTER TABLE orbit_approval ADD COLUMN IF NOT EXISTS operator_proof text;
 CREATE TABLE IF NOT EXISTS orbit_standing_rule (
     rule_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     source_decision uuid NOT NULL REFERENCES orbit_approval(decision_id),

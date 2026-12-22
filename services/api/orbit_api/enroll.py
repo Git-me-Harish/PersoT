@@ -10,6 +10,8 @@ from time import monotonic
 from uuid import UUID
 
 import uvicorn
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse
 from psycopg import AsyncConnection
@@ -92,7 +94,17 @@ def enrollment_app(conninfo: str, ticket: str, decision: UUID | None = None) -> 
         )
 
     if decision is not None:
-        review.add_routes(app, conninfo, decision, RP_ID, ORIGIN, authorize, headers)
+        pem = os.getenv("ORBIT_APPROVAL_SIGNING_KEY_PEM")
+        signing_key = (
+            load_pem_private_key(pem.encode(), password=None)
+            if pem is not None
+            else None
+        )
+        if signing_key is not None and not isinstance(signing_key, Ed25519PrivateKey):
+            raise ValueError("Operator decision signing requires an Ed25519 key")
+        review.add_routes(
+            app, conninfo, decision, RP_ID, ORIGIN, authorize, headers, signing_key
+        )
         return app
 
     @app.post("/options")
