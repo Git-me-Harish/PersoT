@@ -3,12 +3,15 @@
 import asyncio
 import hashlib
 from collections.abc import Callable
+from contextlib import AsyncExitStack
 from time import time
 from uuid import UUID
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
+from opentelemetry import trace
+from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from orbit_gateway.approvals import MAX_LIFETIME_SECONDS, sign_approval
 from psycopg import AsyncConnection
 from webauthn import (
@@ -69,26 +72,26 @@ def add_routes(
     headers: dict[str, str],
     signing_key: Ed25519PrivateKey | None = None,
 ) -> None:
-    pending: tuple[bytes, str, bool] | None = None
+    pending: tuple[bytes, str, bool, str | None] | None = None
     lock = asyncio.Lock()
 
-    async def current() -> tuple[str, str]:
+    async def current() -> tuple[str, str, str | None]:
         async with await AsyncConnection.connect(dsn) as db:
             row = await (
                 await db.execute(
-                    "SELECT review_document,action_digest FROM orbit_approval WHERE decision_id=%s "
+                    "SELECT review_document,action_digest,traceparent FROM orbit_approval WHERE decision_id=%s "
                     "AND state='pending' AND expires_at>clock_timestamp() AND review_document IS NOT NULL",
                     (decision,),
                 )
             ).fetchone()
         if row is None or hashlib.sha256(row[0].encode()).hexdigest() != row[1]:
             raise HTTPException(409, "Review unavailable")
-        return row[0], row[1]
+        return row[0], row[1], row[2]
 
     @app.post("/review")
     async def show(request: Request) -> JSONResponse:
         authorize(request)
-        document, digest = await current()
+        document, digest, _ = await current()
         return JSONResponse({"document": document, "digest": digest}, headers=headers)
 
     @app.post("/options/{choice}")
@@ -96,7 +99,7 @@ def add_routes(
         nonlocal pending
         async with lock:
             authorize(request)
-            _, digest = await current()
+            _, digest, parent = await current()
             if choice not in ("approve", "reject") or (await request.json()) != {
                 "digest": digest
             }:
@@ -116,7 +119,7 @@ def add_routes(
                 ],
                 user_verification=UserVerificationRequirement.REQUIRED,
             )
-            pending = options.challenge, digest, choice == "approve"
+            pending = options.challenge, digest, choice == "approve", parent
             return Response(
                 options_to_json(options), media_type="application/json", headers=headers
             )
@@ -124,11 +127,28 @@ def add_routes(
     @app.post("/finish")
     async def finish(request: Request) -> Response:
         nonlocal pending
-        async with lock:
+        async with lock, AsyncExitStack() as spans:
             authorize(request)
             if pending is None:
                 raise HTTPException(409, "Start a decision first")
-            (challenge, digest, approved), pending = pending, None
+            (challenge, digest, approved, parent), pending = pending, None
+            propagator = TraceContextTextMapPropagator()
+            span = spans.enter_context(
+                trace.get_tracer("orbit.operator").start_as_current_span(
+                    "orbit.operator.settle",
+                    context=propagator.extract({"traceparent": parent})
+                    if parent
+                    else None,
+                    attributes={
+                        "orbit.decision_id": str(decision),
+                        "orbit.outcome": "unsettled",
+                    },
+                    record_exception=False,
+                    set_status_on_exception=False,
+                )
+            )
+            carrier: dict[str, str] = {}
+            propagator.inject(carrier)
             async with await AsyncConnection.connect(dsn) as db:
                 try:
                     credential = parse_authentication_credential_json(
@@ -184,11 +204,14 @@ def add_routes(
                     except ValueError:
                         raise HTTPException(409, "Approval expired") from None
                 await db.execute(
-                    "UPDATE orbit_approval SET operator_credential=%s,operator_proof=%s WHERE decision_id=%s",
-                    (credential.raw_id, token, decision),
+                    "UPDATE orbit_approval SET operator_credential=%s,operator_proof=%s,"
+                    "settlement_traceparent=%s WHERE decision_id=%s",
+                    (credential.raw_id, token, carrier.get("traceparent"), decision),
                 )
                 await db.execute(
                     "UPDATE orbit_operator_passkey SET sign_count=%s WHERE credential_id=%s",
                     (verified.new_sign_count, credential.raw_id),
                 )
+            span.set_attribute("orbit.outcome", "approved" if approved else "rejected")
+            span.add_event("decision.committed")
             return Response(status_code=204, headers=headers)

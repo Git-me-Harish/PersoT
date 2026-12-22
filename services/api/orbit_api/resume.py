@@ -23,7 +23,8 @@ class ResumeApproval:
             row = await (
                 await db.execute(
                     "SELECT task_id,operation_id,action_digest,review_document,state,"
-                    "expires_at<=clock_timestamp(),operator_proof IS NOT NULL,traceparent FROM orbit_approval "
+                    "expires_at<=clock_timestamp(),operator_proof IS NOT NULL,"
+                    "COALESCE(settlement_traceparent,traceparent) FROM orbit_approval "
                     "WHERE decision_id=%s",
                     (UUID(decision_id),),
                 )
