@@ -1,0 +1,169 @@
+"""Passkey settlement of a single host-selected action."""
+
+import asyncio
+import hashlib
+from collections.abc import Callable
+from uuid import UUID
+
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
+from psycopg import AsyncConnection
+from webauthn import (
+    generate_authentication_options,
+    options_to_json,
+    verify_authentication_response,
+)
+from webauthn.helpers import parse_authentication_credential_json
+from webauthn.helpers.exceptions import WebAuthnException
+from webauthn.helpers.structs import (
+    PublicKeyCredentialDescriptor,
+    UserVerificationRequirement,
+)
+
+PAGE = """<!doctype html><html lang="en"><meta charset="utf-8"><title>Orbit action review</title>
+<main><h1>Review requested action</h1><pre id="action"></pre>
+<button disabled id="approve">Approve</button> <button disabled id="reject">Reject</button>
+<p role="status" id="status"></p></main><script src="/enroll.js"></script></html>"""
+SCRIPT = """
+const ticket = location.hash.slice(1);
+history.replaceState(null, '', '/');
+const statusText = document.querySelector('#status');
+const buttons = document.querySelectorAll('button');
+async function post(path, body) {
+  const response = await fetch(path, {method:'POST', headers:{
+    Authorization:'Bearer '+ticket, 'Content-Type':'application/json'}, body:JSON.stringify(body)});
+  if (!response.ok) throw new Error('Review unavailable. Reopen the action from the host.');
+  return response;
+}
+async function load() {
+  const review = await (await post('/review', {})).json();
+  document.querySelector('#action').textContent = review.document;
+  for (const button of buttons) {
+    button.disabled = false;
+    button.onclick = async () => {
+      buttons.forEach(b => b.disabled = true);
+      try {
+        const opts = await (await post('/options/'+button.id, {digest:review.digest})).json();
+        const credential = await navigator.credentials.get({
+          publicKey:PublicKeyCredential.parseRequestOptionsFromJSON(opts)});
+        await post('/finish', credential.toJSON());
+        statusText.textContent = button.id === 'approve' ? 'Action approved.' : 'Action rejected.';
+      } catch(error) {statusText.textContent = error.message;}
+    };
+  }
+}
+load().catch(error => statusText.textContent = error.message);
+"""
+
+
+def add_routes(
+    app: FastAPI,
+    dsn: str,
+    decision: UUID,
+    rp: str,
+    origin: str,
+    authorize: Callable[[Request], None],
+    headers: dict[str, str],
+) -> None:
+    pending: tuple[bytes, str, bool] | None = None
+    lock = asyncio.Lock()
+
+    async def current() -> tuple[str, str]:
+        async with await AsyncConnection.connect(dsn) as db:
+            row = await (
+                await db.execute(
+                    "SELECT review_document,action_digest FROM orbit_approval WHERE decision_id=%s "
+                    "AND state='pending' AND expires_at>clock_timestamp() AND review_document IS NOT NULL",
+                    (decision,),
+                )
+            ).fetchone()
+        if row is None or hashlib.sha256(row[0].encode()).hexdigest() != row[1]:
+            raise HTTPException(409, "Review unavailable")
+        return row[0], row[1]
+
+    @app.post("/review")
+    async def show(request: Request) -> JSONResponse:
+        authorize(request)
+        document, digest = await current()
+        return JSONResponse({"document": document, "digest": digest}, headers=headers)
+
+    @app.post("/options/{choice}")
+    async def options(choice: str, request: Request) -> Response:
+        nonlocal pending
+        async with lock:
+            authorize(request)
+            _, digest = await current()
+            if choice not in ("approve", "reject") or (await request.json()) != {
+                "digest": digest
+            }:
+                raise HTTPException(409, "Review changed")
+            async with await AsyncConnection.connect(dsn) as db:
+                keys = await (
+                    await db.execute(
+                        "SELECT credential_id FROM orbit_operator_passkey WHERE revoked_at IS NULL"
+                    )
+                ).fetchall()
+            if not keys:
+                raise HTTPException(409, "Enroll an operator passkey")
+            options = generate_authentication_options(
+                rp_id=rp,
+                allow_credentials=[
+                    PublicKeyCredentialDescriptor(id=r[0]) for r in keys
+                ],
+                user_verification=UserVerificationRequirement.REQUIRED,
+            )
+            pending = options.challenge, digest, choice == "approve"
+            return Response(
+                options_to_json(options), media_type="application/json", headers=headers
+            )
+
+    @app.post("/finish")
+    async def finish(request: Request) -> Response:
+        nonlocal pending
+        async with lock:
+            authorize(request)
+            if pending is None:
+                raise HTTPException(409, "Start a decision first")
+            (challenge, digest, approved), pending = pending, None
+            async with await AsyncConnection.connect(dsn) as db:
+                try:
+                    credential = parse_authentication_credential_json(
+                        (await request.body()).decode()
+                    )
+                    key = await (
+                        await db.execute(
+                            "SELECT public_key,sign_count FROM orbit_operator_passkey WHERE credential_id=%s "
+                            "AND revoked_at IS NULL FOR UPDATE",
+                            (credential.raw_id,),
+                        )
+                    ).fetchone()
+                    if key is None:
+                        raise HTTPException(403, "Unknown operator credential")
+                    verified = verify_authentication_response(
+                        credential=credential,
+                        expected_challenge=challenge,
+                        expected_origin=origin,
+                        expected_rp_id=rp,
+                        credential_public_key=key[0],
+                        credential_current_sign_count=key[1],
+                        require_user_verification=True,
+                    )
+                except (ValueError, WebAuthnException, TypeError, KeyError):
+                    raise HTTPException(403, "Invalid passkey response") from None
+                result = await (
+                    await db.execute(
+                        "SELECT orbit_settle_approval(%s,%s,%s)",
+                        (decision, digest, approved),
+                    )
+                ).fetchone()
+                if result != (True,):
+                    raise HTTPException(409, "Decision has expired or settled")
+                await db.execute(
+                    "UPDATE orbit_approval SET operator_credential=%s WHERE decision_id=%s",
+                    (credential.raw_id, decision),
+                )
+                await db.execute(
+                    "UPDATE orbit_operator_passkey SET sign_count=%s WHERE credential_id=%s",
+                    (verified.new_sign_count, credential.raw_id),
+                )
+            return Response(status_code=204, headers=headers)

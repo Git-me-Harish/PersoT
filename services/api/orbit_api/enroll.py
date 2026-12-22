@@ -1,11 +1,13 @@
 """Host-authorized, loopback-only enrollment for the single Orbit operator."""
 
+import argparse
 import asyncio
 import os
 import secrets
 import socket
 import sys
 from time import monotonic
+from uuid import UUID
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request, Response
@@ -24,6 +26,8 @@ from webauthn.helpers.structs import (
     ResidentKeyRequirement,
     UserVerificationRequirement,
 )
+
+from . import review
 
 RP_ID = "localhost"
 ORIGIN = "http://localhost:8765"
@@ -53,7 +57,7 @@ document.querySelector('#enroll').onclick = async function() {
 """
 
 
-def enrollment_app(conninfo: str, ticket: str) -> FastAPI:
+def enrollment_app(conninfo: str, ticket: str, decision: UUID | None = None) -> FastAPI:
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[RP_ID])
     deadline = monotonic() + 300
@@ -77,11 +81,19 @@ def enrollment_app(conninfo: str, ticket: str) -> FastAPI:
 
     @app.get("/")
     async def page() -> HTMLResponse:
-        return HTMLResponse(PAGE, headers=headers)
+        return HTMLResponse(PAGE if decision is None else review.PAGE, headers=headers)
 
     @app.get("/enroll.js")
     async def script() -> Response:
-        return Response(SCRIPT, media_type="text/javascript", headers=headers)
+        return Response(
+            SCRIPT if decision is None else review.SCRIPT,
+            media_type="text/javascript",
+            headers=headers,
+        )
+
+    if decision is not None:
+        review.add_routes(app, conninfo, decision, RP_ID, ORIGIN, authorize, headers)
+        return app
 
     @app.post("/options")
     async def options(request: Request) -> Response:
@@ -156,14 +168,19 @@ def enrollment_app(conninfo: str, ticket: str) -> FastAPI:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--review", type=UUID, metavar="DECISION_ID")
+    args = parser.parse_args()
     conninfo = os.environ["ORBIT_OPERATOR_DB_DSN"]
     ticket = secrets.token_urlsafe(32)
     if sys.platform == "win32":
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-    config = uvicorn.Config(enrollment_app(conninfo, ticket), access_log=False)
+    config = uvicorn.Config(
+        enrollment_app(conninfo, ticket, args.review), access_log=False
+    )
     with socket.create_server(("127.0.0.1", 8765)) as listener:
         print(
-            f"Open this private enrollment link within five minutes: {ORIGIN}/#{ticket}",
+            f"Open this private operator link within five minutes: {ORIGIN}/#{ticket}",
             flush=True,
         )
         asyncio.run(uvicorn.Server(config).serve(sockets=[listener]))
