@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from uuid import UUID
 
+from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from psycopg import AsyncConnection
 
 from .approvals import MAX_LIFETIME_SECONDS, ActionScope, ApprovalProof, review_digest
@@ -158,11 +159,13 @@ class ApprovalLedger:
         self, scope: ActionScope, document: str
     ) -> tuple[UUID, str, datetime]:
         digest = review_digest(document)
+        carrier: dict[str, str] = {}
+        TraceContextTextMapPropagator().inject(carrier)
         async with await AsyncConnection.connect(self.conninfo) as connection:
             await connection.execute(
                 "INSERT INTO orbit_approval (decision_id, task_id, operation_id, action_digest, "
-                "expires_at, review_document) VALUES (gen_random_uuid(), %s, %s, %s, "
-                "clock_timestamp()+make_interval(secs => %s), %s) "
+                "expires_at, review_document,traceparent) VALUES (gen_random_uuid(), %s, %s, %s, "
+                "clock_timestamp()+make_interval(secs => %s), %s,%s) "
                 "ON CONFLICT (task_id,operation_id,action_digest) WHERE review_document IS NOT NULL "
                 "DO NOTHING",
                 (
@@ -171,6 +174,7 @@ class ApprovalLedger:
                     digest,
                     MAX_LIFETIME_SECONDS,
                     document,
+                    carrier.get("traceparent"),
                 ),
             )
             cursor = await connection.execute(
