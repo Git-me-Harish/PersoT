@@ -42,6 +42,25 @@ def reserve_step(
     reservation = ResourceUsage(
         steps=1, tokens=tokens, cost_microusd=cost_microusd, tool_calls=tool_calls
     )
+    return _reserve(limits, used, reservation, elapsed_ms)
+
+
+def reserve_child(
+    limits: WorkflowBudget, used: ResourceUsage, child: WorkflowBudget, elapsed_ms: int
+) -> ResourceUsage:
+    """Commit the full child allocation before starting its workflow."""
+    total = _reserve(limits, used, child, elapsed_ms)
+    if child.wall_time_ms > limits.wall_time_ms - elapsed_ms:
+        raise BudgetExceeded("wall_time_ms")
+    return total
+
+
+def _reserve(
+    limits: WorkflowBudget,
+    used: ResourceUsage,
+    reservation: ResourceUsage,
+    elapsed_ms: int,
+) -> ResourceUsage:
     if type(elapsed_ms) is not int or elapsed_ms < 0:
         raise ValueError("Elapsed time must be a non-negative integer")
     if elapsed_ms >= limits.wall_time_ms:
