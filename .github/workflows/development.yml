@@ -38,8 +38,9 @@ jobs:
           bash evals/approval-ledger.sh
           export ORBIT_TEST_DB_DSN="postgresql://orbit:$ORBIT_DEV_DB_PASSWORD@localhost/orbit"
           uv run --locked pytest -q tests/test_approvals.py
+          export ORBIT_EVAL_TRACE_DIR="$RUNNER_TEMP/approval-traces"
           uv run --locked python evals/write_recovery.py
-          ORBIT_EVAL_TRACE_DIR="$RUNNER_TEMP/approval-traces" uv run --locked python evals/passkey_enrollment.py
+          uv run --locked python evals/passkey_enrollment.py
       - name: Save simulated approval traces
         uses: actions/upload-artifact@v4
         with:
