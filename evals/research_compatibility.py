@@ -1,6 +1,8 @@
 """Run three real Temporal children with a credential-free research activity."""
 
 import asyncio
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from orbit_kernel.budgets import WorkflowBudget
@@ -15,16 +17,19 @@ from orbit_workflows.research import (
 )
 from pydantic import HttpUrl
 from temporalio import activity
-from temporalio.client import WorkflowFailureError
+from temporalio.client import WorkflowExecutionStatus, WorkflowFailureError
 from temporalio.contrib.pydantic import pydantic_data_converter
-from temporalio.exceptions import ApplicationError
+from temporalio.exceptions import ApplicationError, CancelledError
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
 
-async def verify() -> None:
+async def verify(directory: Path) -> None:
     active: set[str] = set()
     all_started = asyncio.Event()
+    cleaning: set[str] = set()
+    release = asyncio.Event()
+    hold_resources = False
 
     @activity.defn(name="orbit.research.collect.v1")
     async def collect(assignment: Assignment) -> ResearchResult:
@@ -33,6 +38,18 @@ async def verify() -> None:
             all_started.set()
         await asyncio.wait_for(all_started.wait(), 10)
         topic = assignment.task.goal
+        if hold_resources:
+            resource = directory / topic
+            try:
+                with resource.open("x") as handle:
+                    handle.write(topic)
+                    while True:
+                        activity.heartbeat()
+                        await asyncio.sleep(0.1)
+            finally:
+                cleaning.add(topic)
+                await release.wait()
+                resource.unlink()
         return ResearchResult(
             findings=[
                 Finding(
@@ -92,6 +109,39 @@ async def verify() -> None:
                     "https://example.org/bus",
                 ]
 
+        active.clear()
+        all_started.clear()
+        hold_resources = True
+        handle = await env.client.start_workflow(
+            ResearchSupervisor.run,
+            ResearchBatch(budget=parent, assignments=assignments),
+            id=str(uuid4()),
+            task_queue=queue,
+        )
+        topics = {assignment.task.goal for assignment in assignments}
+        try:
+            async with asyncio.timeout(15):
+                while {path.name for path in directory.iterdir()} != topics:
+                    await asyncio.sleep(0.1)
+            await handle.cancel()
+            async with asyncio.timeout(15):
+                while cleaning != topics:
+                    await asyncio.sleep(0.1)
+            assert (await handle.describe()).status == WorkflowExecutionStatus.RUNNING
+        finally:
+            release.set()
+        try:
+            await handle.result()
+        except WorkflowFailureError as exc:
+            assert isinstance(exc.cause, CancelledError)
+        else:
+            raise AssertionError("Cancelled batch returned a report")
+        assert not list(directory.iterdir())
+        for child_id in active:
+            info = await env.client.get_workflow_handle(child_id).describe()
+            assert info.status == WorkflowExecutionStatus.CANCELED
+
 
 if __name__ == "__main__":
-    asyncio.run(asyncio.wait_for(verify(), 120))
+    with TemporaryDirectory() as directory:
+        asyncio.run(asyncio.wait_for(verify(Path(directory)), 120))

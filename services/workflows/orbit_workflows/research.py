@@ -59,6 +59,10 @@ class ResearchChild:
             schedule_to_close_timeout=timedelta(
                 milliseconds=assignment.budget.wall_time_ms
             ),
+            heartbeat_timeout=timedelta(
+                milliseconds=min(10000, assignment.budget.wall_time_ms)
+            ),
+            cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
             retry_policy=RetryPolicy(maximum_attempts=1),
         )
         return result
