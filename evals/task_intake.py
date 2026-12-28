@@ -5,9 +5,18 @@ from uuid import uuid4
 
 from httpx2 import ASGITransport, AsyncClient
 from orbit_api.app import create_app
+from orbit_kernel.budgets import WorkflowBudget
 from orbit_schemas import Plan, PlanStep
 from orbit_schemas.decisions import UpdatePlan
 from orbit_workflows.planning import PlannerRequest, PlanningWorkflow
+from orbit_workflows.research import (
+    Assignment,
+    Finding,
+    ResearchChild,
+    ResearchResult,
+    ResearchSupervisor,
+)
+from pydantic import HttpUrl
 from temporalio import activity
 from temporalio.contrib.pydantic import pydantic_data_converter
 from temporalio.testing import WorkflowEnvironment
@@ -25,6 +34,27 @@ async def verify() -> None:
         plan = Plan(
             steps=[PlanStep(id="search", agent_type="research", task=request.task)]
         )
+        if request.task.goal in ("Compare sources", "Unsupported specialist"):
+            plan.steps.insert(
+                0,
+                PlanStep(
+                    id="summary",
+                    agent_type="research"
+                    if request.task.goal == "Compare sources"
+                    else "unknown",
+                    task=request.task.model_copy(
+                        update={"goal": "Summarize the cited evidence"}
+                    ),
+                    depends_on=["search"],
+                ),
+            )
+        if request.task.goal == "Over budget":
+            plan = Plan(
+                steps=[
+                    PlanStep(id=str(i), agent_type="research", task=request.task)
+                    for i in range(3)
+                ]
+            )
         return UpdatePlan(kind="update_plan", plan=plan).model_dump_json()
 
     queue = f"intake-{uuid4()}"
@@ -77,6 +107,75 @@ async def verify() -> None:
             replay = await http.post("/v1/tasks", headers=headers, json=spec)
             assert replay.status_code == 202 and replay.json() == first.json()
             assert (await http.get(path)).json() == final and invocations == 1
+
+        collected: list[str] = []
+
+        @activity.defn(name="orbit.research.collect.v1")
+        async def collect(assignment: Assignment) -> ResearchResult:
+            collected.append(assignment.task.goal)
+            if assignment.task.goal == "Summarize the cited evidence":
+                assert list(assignment.prior_results) == ["search"]
+                return assignment.prior_results["search"]
+            assert not assignment.prior_results
+            return ResearchResult(
+                findings=[
+                    Finding(
+                        claim="Fixture finding",
+                        source=HttpUrl("https://example.org/source"),
+                        excerpt="Fixture evidence",
+                    )
+                ]
+            )
+
+        allocation = WorkflowBudget(
+            steps=1, tokens=0, cost_microusd=0, tool_calls=0, wall_time_ms=30000
+        )
+        total = allocation.model_copy(update={"steps": 3, "wall_time_ms": 120000})
+        routed = create_app(
+            env.client, queue=queue, task_budget=total, research_allocation=allocation
+        )
+        async with (
+            Worker(
+                env.client,
+                task_queue=queue,
+                workflows=[PlanningWorkflow, ResearchSupervisor, ResearchChild],
+                activities=[decide, collect],
+            ),
+            AsyncClient(
+                transport=ASGITransport(app=routed), base_url="http://localhost"
+            ) as http,
+        ):
+            for goal, expected in (
+                ("Unsupported specialist", "failed"),
+                ("Over budget", "failed"),
+                ("Compare sources", "researched"),
+            ):
+                response = await http.post(
+                    "/v1/tasks",
+                    headers={"Idempotency-Key": str(uuid4())},
+                    json={**body, "text": goal},
+                )
+                assert response.status_code == 202
+                async with asyncio.timeout(60):
+                    while (
+                        final := (await http.get(response.headers["Location"])).json()
+                    )["status"] == "planning":
+                        await asyncio.sleep(0.1)
+                assert final["status"] == expected
+                if expected == "failed":
+                    assert not collected
+                else:
+                    assert collected == [
+                        "Compare sources",
+                        "Summarize the cited evidence",
+                    ]
+                    report = final["planning_result"]["research"]
+                    assert report["reserved"]["steps"] == 2
+                    assert len(report["sections"]) == 2
+                    assert (
+                        report["sections"][0]["findings"][0]["source"]
+                        == "https://example.org/source"
+                    )
     print(
         "PASS HTTP task submission, concurrent retry, conflict, plan readback and closed-run replay"
     )

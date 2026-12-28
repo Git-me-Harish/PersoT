@@ -15,22 +15,12 @@ with workflow.unsafe.imports_passed_through():
         WorkflowBudget,
         reserve_child,
     )
-    from orbit_schemas import NonBlank, TaskSpec
+    from orbit_schemas import NonBlank, Plan, TaskSpec
     from pydantic import BaseModel, ConfigDict, Field, HttpUrl
 
 
 class Contract(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-
-
-class Assignment(Contract):
-    task: TaskSpec
-    budget: WorkflowBudget
-
-
-class ResearchBatch(Contract):
-    budget: WorkflowBudget
-    assignments: Annotated[list[Assignment], Field(min_length=1)]
 
 
 class Finding(Contract):
@@ -41,6 +31,18 @@ class Finding(Contract):
 
 class ResearchResult(Contract):
     findings: Annotated[list[Finding], Field(min_length=1)]
+
+
+class Assignment(Contract):
+    task: TaskSpec
+    budget: WorkflowBudget
+    prior_results: dict[str, ResearchResult] = Field(default_factory=dict)
+
+
+class ResearchBatch(Contract):
+    budget: WorkflowBudget
+    assignments: Annotated[list[Assignment], Field(min_length=1)]
+    plan: Plan | None = None
 
 
 class ResearchReport(Contract):
@@ -88,20 +90,40 @@ class ResearchSupervisor:
                 exc.dimension, type="BudgetExceeded", non_retryable=True
             ) from exc
 
-        children = [
-            asyncio.create_task(
-                workflow.execute_child_workflow(
-                    ResearchChild.run,
-                    assignment,
-                    id=f"{workflow.info().run_id}/research/{index}",
-                    execution_timeout=timedelta(
-                        milliseconds=assignment.budget.wall_time_ms
-                    ),
-                    cancellation_type=workflow.ChildWorkflowCancellationType.WAIT_CANCELLATION_COMPLETED,
+        children: list[asyncio.Task[ResearchResult]] = []
+        indices: dict[str, int] = {}
+        if batch.plan is not None:
+            steps = batch.plan.steps
+            if len(steps) != len(batch.assignments) or any(
+                step.agent_type != "research" or step.task != assignment.task
+                for step, assignment in zip(steps, batch.assignments)
+            ):
+                raise ApplicationError(
+                    "Unsupported plan assignment",
+                    type="InvalidRoute",
+                    non_retryable=True,
                 )
+            indices = {step.id: index for index, step in enumerate(steps)}
+
+        async def dispatch(index: int, assignment: Assignment) -> ResearchResult:
+            if batch.plan is not None:
+                prior = {
+                    dep: await asyncio.shield(children[indices[dep]])
+                    for dep in batch.plan.steps[index].depends_on
+                }
+                assignment = assignment.model_copy(update={"prior_results": prior})
+            return await workflow.execute_child_workflow(
+                ResearchChild.run,
+                assignment,
+                id=f"{workflow.info().run_id}/research/{index}",
+                execution_timeout=timedelta(
+                    milliseconds=assignment.budget.wall_time_ms
+                ),
+                cancellation_type=workflow.ChildWorkflowCancellationType.WAIT_CANCELLATION_COMPLETED,
             )
-            for index, assignment in enumerate(batch.assignments)
-        ]
+
+        for index, assignment in enumerate(batch.assignments):
+            children.append(asyncio.create_task(dispatch(index, assignment)))
         try:
             sections = await asyncio.wait_for(
                 asyncio.gather(*children),

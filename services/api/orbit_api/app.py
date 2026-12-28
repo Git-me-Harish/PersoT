@@ -39,7 +39,9 @@ class Receipt(BaseModel):
 
 
 class PlanningStatus(Receipt):
-    status: Literal["planning", "planned", "failed", "cancelled", "timed_out"]
+    status: Literal[
+        "planning", "planned", "researched", "failed", "cancelled", "timed_out"
+    ]
     run_id: str
     planning_result: PlanningResult | None = None
 
@@ -60,6 +62,8 @@ def create_app(
     *,
     queue: str = "orbit-planning",
     tracer: trace.Tracer | None = None,
+    task_budget: WorkflowBudget = DEV_BUDGET,
+    research_allocation: WorkflowBudget | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -104,7 +108,8 @@ def create_app(
         digest = hashlib.sha256(task.model_dump_json().encode()).hexdigest()
         inputs = PlanningInput(
             task=task,
-            budget=DEV_BUDGET,
+            budget=task_budget,
+            research_allocation=research_allocation,
             max_tokens_per_call=0,
             max_cost_microusd_per_call=0,
         )
@@ -184,11 +189,12 @@ def create_app(
             if desc.workflow_type != "orbit.plan.v1":
                 raise HTTPException(404, "Unknown task")
             if desc.status == WorkflowExecutionStatus.COMPLETED:
+                result = await handle.result(rpc_timeout=RPC_TIMEOUT)
                 return PlanningStatus(
                     id=task_id,
                     run_id=desc.run_id,
-                    status="planned",
-                    planning_result=await handle.result(rpc_timeout=RPC_TIMEOUT),
+                    status="researched" if result.research is not None else "planned",
+                    planning_result=result,
                 )
             if desc.status == WorkflowExecutionStatus.RUNNING:
                 return PlanningStatus(id=task_id, run_id=desc.run_id, status="planning")
