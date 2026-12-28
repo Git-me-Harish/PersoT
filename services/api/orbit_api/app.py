@@ -64,6 +64,7 @@ def create_app(
     tracer: trace.Tracer | None = None,
     task_budget: WorkflowBudget = DEV_BUDGET,
     research_allocation: WorkflowBudget | None = None,
+    collection_queue: str | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -110,6 +111,7 @@ def create_app(
             task=task,
             budget=task_budget,
             research_allocation=research_allocation,
+            collection_queue=collection_queue,
             max_tokens_per_call=0,
             max_cost_microusd_per_call=0,
         )

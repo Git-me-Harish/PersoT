@@ -9,25 +9,29 @@ from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
 
-class RepositoryManifest(BaseModel):
+class ReadManifest(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
-    name: Literal["repository-reader"]
+    name: str
     version: Annotated[int, Field(gt=0)]
     role: Annotated[str, Field(min_length=1)]
-    tools: list[Literal["github.repository_counts"]]
+    tools: list[str]
     risk_ceiling: Literal["tier0_read"]
 
 
-class RepositoryGrants:
-    def __init__(self, path: Traversable) -> None:
+class ReadGrants:
+    def __init__(self, path: Traversable, *, agent: str, tool: str) -> None:
         self.path = path
+        self.agent = agent
+        self.tool = tool
         self._last_read = path.read_bytes()
         self._active = self._parse(self._last_read)
 
-    @staticmethod
-    def _parse(raw: bytes) -> RepositoryManifest:
+    def _parse(self, raw: bytes) -> ReadManifest:
         data = YAML(typ="safe").load(raw)
-        return RepositoryManifest.model_validate(data)
+        manifest = ReadManifest.model_validate(data)
+        if manifest.name != self.agent or set(manifest.tools) - {self.tool}:
+            raise ValueError("Manifest exceeds the host grant")
+        return manifest
 
     def permits(self, agent: str, tool: str) -> bool:
         try:
@@ -43,7 +47,15 @@ class RepositoryGrants:
                 self._active = candidate
         except (OSError, YAMLError, ValueError):
             logging.getLogger(__name__).error(
-                "Repository manifest reload failed. Retaining version %d.",
+                "%s manifest reload failed. Retaining version %d.",
+                self.agent,
                 self._active.version,
             )
         return agent == self._active.name and tool in self._active.tools
+
+
+class RepositoryGrants(ReadGrants):
+    def __init__(self, path: Traversable) -> None:
+        super().__init__(
+            path, agent="repository-reader", tool="github.repository_counts"
+        )

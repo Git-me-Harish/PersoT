@@ -28,6 +28,7 @@ class PlanningInput(BaseModel):
     max_tokens_per_call: Count
     max_cost_microusd_per_call: Count
     research_allocation: WorkflowBudget | None = None
+    collection_queue: NonBlank | None = None
 
 
 class Exchange(BaseModel):
@@ -144,7 +145,9 @@ class PlanningWorkflow:
                             budget=available,
                             assignments=[
                                 Assignment(
-                                    task=step.task, budget=inputs.research_allocation
+                                    task=step.task,
+                                    budget=inputs.research_allocation,
+                                    collection_queue=inputs.collection_queue,
                                 )
                                 for step in decision.plan.steps
                             ],

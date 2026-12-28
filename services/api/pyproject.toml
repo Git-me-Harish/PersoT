@@ -13,6 +13,8 @@ dependencies = [
     "psycopg[binary]>=3.2,<4",
     "orbit-gateway",
     "opentelemetry-api>=1.30,<2",
+    "httpx2>=2.18,<3",
+    "mcp>=2.4,<3",
 ]
 
 [tool.uv.sources]

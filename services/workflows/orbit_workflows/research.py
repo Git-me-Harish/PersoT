@@ -36,6 +36,7 @@ class ResearchResult(Contract):
 class Assignment(Contract):
     task: TaskSpec
     budget: WorkflowBudget
+    collection_queue: NonBlank | None = None
     prior_results: dict[str, ResearchResult] = Field(default_factory=dict)
 
 
@@ -58,6 +59,7 @@ class ResearchChild:
             "orbit.research.collect.v1",
             assignment,
             result_type=ResearchResult,
+            task_queue=assignment.collection_queue,
             schedule_to_close_timeout=timedelta(
                 milliseconds=assignment.budget.wall_time_ms
             ),
