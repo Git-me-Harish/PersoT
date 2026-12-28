@@ -18,6 +18,8 @@ with workflow.unsafe.imports_passed_through():
     from orbit_schemas.decisions import AskUser, UpdatePlan, decision_adapter
     from pydantic import BaseModel, ConfigDict, ValidationError
 
+    from .research import Assignment, ResearchBatch, ResearchReport, ResearchSupervisor
+
 
 class PlanningInput(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
@@ -25,6 +27,7 @@ class PlanningInput(BaseModel):
     budget: WorkflowBudget
     max_tokens_per_call: Count
     max_cost_microusd_per_call: Count
+    research_allocation: WorkflowBudget | None = None
 
 
 class Exchange(BaseModel):
@@ -47,6 +50,7 @@ class PendingQuestion(BaseModel):
 class PlanningResult(BaseModel):
     plan: Plan
     reserved: ResourceUsage
+    research: ResearchReport | None = None
 
 
 @workflow.defn(name="orbit.plan.v1")
@@ -124,6 +128,34 @@ class PlanningWorkflow:
                     non_retryable=True,
                 ) from exc
             if isinstance(decision, UpdatePlan):
+                if inputs.research_allocation is not None:
+                    available = WorkflowBudget(
+                        steps=inputs.budget.steps - reserved.steps,
+                        tokens=inputs.budget.tokens - reserved.tokens,
+                        cost_microusd=inputs.budget.cost_microusd
+                        - reserved.cost_microusd,
+                        tool_calls=inputs.budget.tool_calls - reserved.tool_calls,
+                        wall_time_ms=max(1, remaining() // timedelta(milliseconds=1)),
+                    )
+                    research = await workflow.execute_child_workflow(
+                        ResearchSupervisor.run,
+                        ResearchBatch(
+                            plan=decision.plan,
+                            budget=available,
+                            assignments=[
+                                Assignment(
+                                    task=step.task, budget=inputs.research_allocation
+                                )
+                                for step in decision.plan.steps
+                            ],
+                        ),
+                        id=f"{workflow.info().run_id}/research",
+                        execution_timeout=remaining(),
+                        cancellation_type=workflow.ChildWorkflowCancellationType.WAIT_CANCELLATION_COMPLETED,
+                    )
+                    return PlanningResult(
+                        plan=decision.plan, reserved=reserved, research=research
+                    )
                 return PlanningResult(plan=decision.plan, reserved=reserved)
             if not isinstance(decision, AskUser):
                 raise ApplicationError(
