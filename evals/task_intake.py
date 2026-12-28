@@ -132,15 +132,20 @@ async def verify() -> None:
         )
         total = allocation.model_copy(update={"steps": 3, "wall_time_ms": 120000})
         routed = create_app(
-            env.client, queue=queue, task_budget=total, research_allocation=allocation
+            env.client,
+            queue=queue,
+            task_budget=total,
+            research_allocation=allocation,
+            collection_queue=f"{queue}-sources",
         )
         async with (
             Worker(
                 env.client,
                 task_queue=queue,
                 workflows=[PlanningWorkflow, ResearchSupervisor, ResearchChild],
-                activities=[decide, collect],
+                activities=[decide],
             ),
+            Worker(env.client, task_queue=f"{queue}-sources", activities=[collect]),
             AsyncClient(
                 transport=ASGITransport(app=routed), base_url="http://localhost"
             ) as http,
