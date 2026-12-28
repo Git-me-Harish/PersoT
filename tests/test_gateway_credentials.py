@@ -5,6 +5,7 @@ import json
 import os
 import secrets
 import sys
+from importlib.resources import files
 from pathlib import Path
 
 import pytest
@@ -48,11 +49,18 @@ async def fixture_gateway(call_log: Path) -> None:
     async with AsyncClient(
         transport=MockTransport(upstream), trust_env=False
     ) as client:
-        await serve("test/project", client)
+        await serve("test/project", client, call_log.with_suffix(".yaml"))
     assert calls == 4
 
 
 async def check_boundary(call_log: Path) -> None:
+    manifest = call_log.with_suffix(".yaml")
+    original = (
+        files("orbit_gateway")
+        .joinpath("agents", "repository-reader", "agent.yaml")
+        .read_text(encoding="utf-8")
+    )
+    manifest.write_text(original, encoding="utf-8")
     params = StdioServerParameters(
         command=sys.executable, args=[str(Path(__file__).resolve()), str(call_log)]
     )
@@ -61,6 +69,23 @@ async def check_boundary(call_log: Path) -> None:
         assert [tool.name for tool in tools.tools] == ["github.repository_counts"]
         assert tools.tools[0].input_schema["properties"] == {}
         assert "fixture-only-" not in tools.model_dump_json()
+        revoked = original.replace("version: 1", "version: 2").replace(
+            "[github.repository_counts]", "[]"
+        )
+        for candidate in (
+            revoked,
+            original,
+            "invalid: [",
+            original.replace("version: 1", "version: 3") + "tools: []\n",
+        ):
+            manifest.write_text(candidate, encoding="utf-8")
+            refused = await client.call_tool("github.repository_counts", {})
+            assert refused.structured_content == {"status": "denied"}
+            assert not (await client.list_tools()).tools
+        assert not call_log.exists()
+        manifest.write_text(
+            original.replace("version: 1", "version: 3"), encoding="utf-8"
+        )
         refused = await client.call_tool(
             "github.repository_counts", {"repository": "other/repo"}
         )

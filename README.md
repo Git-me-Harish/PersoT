@@ -90,6 +90,8 @@ Permitted read-only tools can execute immediately. A local write needs a host-pr
 
 The trusted host can launch a dedicated stdio gateway with `python -m orbit_gateway.github --repository OWNER/REPO`. Give the MCP caller only the stdio channel. For a later live deployment, inject `ORBIT_GITHUB_READ_TOKEN` from a dedicated Infisical folder into that gateway process alone. The deployment selects the repository and grants the caller `github.repository_counts`. The adapter returns the archived flag, open issue count and star count. A fine-grained token for this endpoint needs repository metadata read access. [GitHub endpoint documentation](https://docs.github.com/en/rest/repos/repos#get-a-repository)
 
+The repository reader loads its bundled `agents/repository-reader/agent.yaml` on startup. To manage grants at runtime, pass `--manifest PATH` pointing to a host-controlled copy. Increase its integer version when changing grants. To revoke access in an existing session, publish a higher version with `tools: []`. Discovery and tool calls check the file on each request. A malformed or missing replacement logs an error and keeps the last accepted grants. Invalid initial configuration prevents startup.
+
 Run `uv run --locked pytest -q tests/test_gateway_credentials.py` for the offline integration check. Its child process generates a disposable token and uses an in-memory upstream. The test requires no Infisical login, GitHub token or model provider access.
 
 ### Exact-action approval proofs

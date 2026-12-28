@@ -91,8 +91,10 @@ class Gateway:
         approval_key: Ed25519PublicKey | None = None,
         approval_ledger: ApprovalLedger | None = None,
         tracer: trace.Tracer | None = None,
+        manifest_permits: Callable[[str, str], bool] | None = None,
     ) -> None:
         self._tools = {tool.name: tool for tool in tools}
+        self._manifest_permits = manifest_permits
         self._approval_key = approval_key
         self._approval_ledger = approval_ledger
         self._tracer = (
@@ -106,6 +108,10 @@ class Gateway:
         )
 
     def _granted(self, agent: str, name: str) -> bool:
+        if self._manifest_permits is not None and not self._manifest_permits(
+            agent, name
+        ):
+            return False
         principal = {"type": "Agent", "id": agent}
         entities = [
             {

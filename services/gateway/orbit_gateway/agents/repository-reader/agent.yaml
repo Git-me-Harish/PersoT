@@ -1,0 +1,5 @@
+name: repository-reader
+version: 1
+role: Read metadata for the repository selected by the host.
+tools: [github.repository_counts]
+risk_ceiling: tier0_read

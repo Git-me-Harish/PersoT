@@ -4,11 +4,14 @@ import argparse
 import asyncio
 import os
 import re
+from importlib.resources import files
+from pathlib import Path
 
 from httpx2 import AsyncClient
 from mcp.server.stdio import stdio_server
 from pydantic import BaseModel, ConfigDict, NonNegativeInt
 
+from .manifest import RepositoryGrants
 from .server import Gateway, RiskTier, ToolArguments, ToolBinding
 
 
@@ -45,11 +48,19 @@ def repository_tool(repository: str, client: AsyncClient) -> ToolBinding:
     return ToolBinding("github.repository_counts", ToolArguments, read, RiskTier.READ)
 
 
-async def serve(repository: str, client: AsyncClient) -> None:
+async def serve(
+    repository: str, client: AsyncClient, manifest: Path | None = None
+) -> None:
     tool = repository_tool(repository, client)
-    server = Gateway([tool], {"repository-reader": frozenset({tool.name})}).for_agent(
-        "repository-reader"
+    grants = RepositoryGrants(
+        manifest
+        or files(__package__).joinpath("agents", "repository-reader", "agent.yaml")
     )
+    server = Gateway(
+        [tool],
+        {"repository-reader": frozenset({tool.name})},
+        manifest_permits=grants.permits,
+    ).for_agent("repository-reader")
     async with stdio_server() as (incoming, outgoing):
         await server.run(incoming, outgoing, server.create_initialization_options())
 
@@ -57,9 +68,12 @@ async def serve(repository: str, client: AsyncClient) -> None:
 async def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repository", required=True)
+    parser.add_argument(
+        "--manifest", type=Path, help="Host-managed repository-reader YAML manifest"
+    )
     args = parser.parse_args()
     async with AsyncClient(trust_env=False, timeout=10) as client:
-        await serve(args.repository, client)
+        await serve(args.repository, client, args.manifest)
 
 
 if __name__ == "__main__":
