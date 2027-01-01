@@ -33,6 +33,7 @@ jobs:
           compose=(docker compose -f infra/compose/dev.yml)
           trap '"${compose[@]}" down -v' EXIT
           "${compose[@]}" up -d --wait --wait-timeout 120
+          uv run --locked python evals/device_leases.py
           result=$("${compose[@]}" exec -T postgres psql -U orbit -d orbit -Atc "SELECT vector_dims('[1,2,3]'::vector)")
           test "$result" = 3
           bash evals/approval-ledger.sh
