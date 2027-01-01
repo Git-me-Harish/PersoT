@@ -5,6 +5,8 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import timedelta
+from importlib.resources import files
+from pathlib import Path
 from typing import Annotated, Literal
 from uuid import NAMESPACE_URL, UUID, uuid5
 
@@ -21,6 +23,8 @@ from temporalio.common import WorkflowIDReusePolicy
 from temporalio.contrib.pydantic import pydantic_data_converter
 from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
+
+from .registry import SpecialistRegistry
 
 RPC_TIMEOUT = timedelta(seconds=5)
 DEV_BUDGET = WorkflowBudget(
@@ -65,7 +69,16 @@ def create_app(
     task_budget: WorkflowBudget = DEV_BUDGET,
     research_allocation: WorkflowBudget | None = None,
     collection_queue: str | None = None,
+    specialist_directory: Path | None = None,
 ) -> FastAPI:
+    registry = (
+        SpecialistRegistry(
+            specialist_directory or files(__package__).joinpath("agents")
+        )
+        if research_allocation is not None
+        else None
+    )
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         nonlocal client
@@ -112,6 +125,7 @@ def create_app(
             budget=task_budget,
             research_allocation=research_allocation,
             collection_queue=collection_queue,
+            routes=registry.snapshot() if registry else None,
             max_tokens_per_call=0,
             max_cost_microusd_per_call=0,
         )

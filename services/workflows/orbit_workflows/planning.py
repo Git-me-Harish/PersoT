@@ -19,6 +19,7 @@ with workflow.unsafe.imports_passed_through():
     from pydantic import BaseModel, ConfigDict, ValidationError
 
     from .research import Assignment, ResearchBatch, ResearchReport, ResearchSupervisor
+    from .routes import Routes
 
 
 class PlanningInput(BaseModel):
@@ -28,6 +29,7 @@ class PlanningInput(BaseModel):
     max_tokens_per_call: Count
     max_cost_microusd_per_call: Count
     research_allocation: WorkflowBudget | None = None
+    routes: Routes | None = None
     collection_queue: NonBlank | None = None
 
 
@@ -130,6 +132,15 @@ class PlanningWorkflow:
                 ) from exc
             if isinstance(decision, UpdatePlan):
                 if inputs.research_allocation is not None:
+                    writers = (
+                        {"writer"}
+                        if inputs.routes is None
+                        else {
+                            name
+                            for name, route in inputs.routes.items()
+                            if route.kind == "writer"
+                        }
+                    )
                     available = WorkflowBudget(
                         steps=inputs.budget.steps - reserved.steps,
                         tokens=inputs.budget.tokens - reserved.tokens,
@@ -141,6 +152,7 @@ class PlanningWorkflow:
                     research = await workflow.execute_child_workflow(
                         ResearchSupervisor.run,
                         ResearchBatch(
+                            routes=inputs.routes,
                             plan=decision.plan,
                             budget=available,
                             assignments=[
@@ -153,7 +165,7 @@ class PlanningWorkflow:
                                         tool_calls=0,
                                         wall_time_ms=inputs.research_allocation.wall_time_ms,
                                     )
-                                    if step.agent_type == "writer"
+                                    if step.agent_type in writers
                                     else inputs.research_allocation,
                                     collection_queue=inputs.collection_queue,
                                 )
