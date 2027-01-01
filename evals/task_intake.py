@@ -1,6 +1,9 @@
 """Check HTTP task intake, replay and readback against a real Temporal server."""
 
 import asyncio
+from importlib.resources import files
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from httpx2 import ASGITransport, AsyncClient
@@ -24,7 +27,7 @@ from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
 
-async def verify() -> None:
+async def verify(route_root: Path) -> None:
     invocations = 0
 
     @activity.defn(name="orbit.planner.decide.v1")
@@ -35,6 +38,10 @@ async def verify() -> None:
         plan = Plan(
             steps=[PlanStep(id="search", agent_type="research", task=request.task)]
         )
+        if request.task.goal == "Pinned route":
+            plan = Plan(
+                steps=[PlanStep(id="search", agent_type="catalogue", task=request.task)]
+            )
         if request.task.goal in ("Compare sources", "Unsupported specialist"):
             plan.steps.insert(
                 0,
@@ -164,13 +171,40 @@ async def verify() -> None:
         total = allocation.model_copy(
             update={"steps": 5, "tool_calls": 3, "wall_time_ms": 120000}
         )
+        for name in ("research", "writer", "catalogue"):
+            original = "research" if name == "catalogue" else name
+            manifest = (
+                files("orbit_api")
+                .joinpath("agents", original, "agent.yaml")
+                .read_text(encoding="utf-8")
+            )
+            (route_root / name).mkdir()
+            manifest = manifest.replace("concurrency: 3", "concurrency: 1")
+            (route_root / name / "agent.yaml").write_text(
+                manifest.replace(f"name: {original}", f"name: {name}"), encoding="utf-8"
+            )
         routed = create_app(
             env.client,
+            specialist_directory=route_root,
             queue=queue,
             task_budget=total,
             research_allocation=allocation,
             collection_queue=f"{queue}-sources",
         )
+        async with AsyncClient(
+            transport=ASGITransport(app=routed), base_url="http://localhost"
+        ) as api:
+            pinned = {**body, "text": "Pinned route"}
+            accepted = await api.post(
+                "/v1/tasks", headers={"Idempotency-Key": str(uuid4())}, json=pinned
+            )
+            assert accepted.status_code == 202
+            (route_root / "catalogue" / "agent.yaml").unlink()
+            (route_root / "catalogue").rmdir()
+            removed = await api.post(
+                "/v1/tasks", headers={"Idempotency-Key": str(uuid4())}, json=pinned
+            )
+            assert removed.status_code == 202
         async with (
             Worker(
                 env.client,
@@ -188,6 +222,16 @@ async def verify() -> None:
                 transport=ASGITransport(app=routed), base_url="http://localhost"
             ) as http,
         ):
+            for receipt, expected in ((accepted, "researched"), (removed, "failed")):
+                async with asyncio.timeout(60):
+                    while (
+                        state := (await http.get(receipt.headers["Location"])).json()[
+                            "status"
+                        ]
+                    ) == "planning":
+                        await asyncio.sleep(0.1)
+                assert state == expected
+            assert collected == ["Pinned route"]
             for goal, expected in (
                 ("Unsupported specialist", "failed"),
                 ("Over budget", "failed"),
@@ -211,6 +255,23 @@ async def verify() -> None:
                 if expected == "failed":
                     assert not collected
                 elif goal == "Compare programmes":
+                    batch_handle = env.client.get_workflow_handle(
+                        f"{final['run_id']}/research"
+                    )
+                    active_children = 0
+                    completed_children = 0
+                    async for event in batch_handle.fetch_history_events():
+                        if event.HasField(
+                            "start_child_workflow_execution_initiated_event_attributes"
+                        ):
+                            active_children += 1
+                            assert active_children == 1
+                        if event.HasField(
+                            "child_workflow_execution_completed_event_attributes"
+                        ):
+                            active_children -= 1
+                            completed_children += 1
+                    assert active_children == 0 and completed_children == 4
                     assert sorted(collected) == ["north", "south", "west"]
                     report = final["planning_result"]["research"]
                     written = report["sections"][0]
@@ -252,4 +313,5 @@ async def verify() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(asyncio.wait_for(verify(), timeout=180))
+    with TemporaryDirectory() as directory:
+        asyncio.run(asyncio.wait_for(verify(Path(directory)), timeout=180))

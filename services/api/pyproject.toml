@@ -15,6 +15,7 @@ dependencies = [
     "opentelemetry-api>=1.30,<2",
     "httpx2>=2.18,<3",
     "mcp>=2.4,<3",
+    "ruamel-yaml>=0.18,<0.20",
 ]
 
 [tool.uv.sources]
