@@ -146,7 +146,15 @@ class PlanningWorkflow:
                             assignments=[
                                 Assignment(
                                     task=step.task,
-                                    budget=inputs.research_allocation,
+                                    budget=WorkflowBudget(
+                                        steps=1,
+                                        tokens=0,
+                                        cost_microusd=0,
+                                        tool_calls=0,
+                                        wall_time_ms=inputs.research_allocation.wall_time_ms,
+                                    )
+                                    if step.agent_type == "writer"
+                                    else inputs.research_allocation,
                                     collection_queue=inputs.collection_queue,
                                 )
                                 for step in decision.plan.steps

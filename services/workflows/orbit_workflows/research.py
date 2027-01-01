@@ -29,8 +29,26 @@ class Finding(Contract):
     excerpt: NonBlank
 
 
+class CitedPassage(Contract):
+    source_number: int
+    excerpt: NonBlank
+
+
+class EvidenceSection(Contract):
+    step_id: NonBlank
+    goal: NonBlank
+    passages: list[CitedPassage]
+
+
+class CitedReport(Contract):
+    title: NonBlank
+    evidence: list[EvidenceSection]
+    sources: list[HttpUrl]
+
+
 class ResearchResult(Contract):
     findings: Annotated[list[Finding], Field(min_length=1)]
+    document: CitedReport | None = None
 
 
 class Assignment(Contract):
@@ -38,6 +56,7 @@ class Assignment(Contract):
     budget: WorkflowBudget
     collection_queue: NonBlank | None = None
     prior_results: dict[str, ResearchResult] = Field(default_factory=dict)
+    prior_goals: dict[str, NonBlank] = Field(default_factory=dict)
 
 
 class ResearchBatch(Contract):
@@ -72,6 +91,55 @@ class ResearchChild:
         return result
 
 
+@workflow.defn(name="orbit.research.writer.v1")
+class ResearchWriter:
+    @workflow.run
+    async def run(self, assignment: Assignment) -> ResearchResult:
+        if (
+            not assignment.prior_results
+            or assignment.prior_results.keys() != assignment.prior_goals.keys()
+            or assignment.budget.steps < 1
+        ):
+            raise ApplicationError(
+                "Writer requires predecessor evidence and a step allocation",
+                type="InvalidRoute",
+                non_retryable=True,
+            )
+        sources: dict[HttpUrl, int] = {}
+        evidence: list[EvidenceSection] = []
+        findings: dict[tuple[HttpUrl, str], Finding] = {}
+        for step_id in sorted(assignment.prior_results):
+            result = assignment.prior_results[step_id]
+            passages: dict[tuple[HttpUrl, str], CitedPassage] = {}
+            for finding in result.findings:
+                number = sources.setdefault(finding.source, len(sources) + 1)
+                key = (finding.source, finding.excerpt)
+                passages[key] = CitedPassage(
+                    source_number=number, excerpt=finding.excerpt
+                )
+                findings.setdefault(
+                    key,
+                    Finding(
+                        claim=finding.excerpt,
+                        source=finding.source,
+                        excerpt=finding.excerpt,
+                    ),
+                )
+            evidence.append(
+                EvidenceSection(
+                    step_id=step_id,
+                    goal=assignment.prior_goals[step_id],
+                    passages=list(passages.values()),
+                )
+            )
+        return ResearchResult(
+            findings=list(findings.values()),
+            document=CitedReport(
+                title=assignment.task.goal, evidence=evidence, sources=list(sources)
+            ),
+        )
+
+
 @workflow.defn(name="orbit.research.batch.v1")
 class ResearchSupervisor:
     @workflow.run
@@ -96,8 +164,19 @@ class ResearchSupervisor:
         indices: dict[str, int] = {}
         if batch.plan is not None:
             steps = batch.plan.steps
+            writer_enabled = any(
+                step.agent_type == "writer" for step in steps
+            ) and workflow.patched("research-writer-v1")
             if len(steps) != len(batch.assignments) or any(
-                step.agent_type != "research" or step.task != assignment.task
+                (
+                    step.agent_type != "research"
+                    and not (
+                        writer_enabled
+                        and step.agent_type == "writer"
+                        and step.depends_on
+                    )
+                )
+                or step.task != assignment.task
                 for step, assignment in zip(steps, batch.assignments)
             ):
                 raise ApplicationError(
@@ -108,21 +187,34 @@ class ResearchSupervisor:
             indices = {step.id: index for index, step in enumerate(steps)}
 
         async def dispatch(index: int, assignment: Assignment) -> ResearchResult:
+            child_name = "orbit.research.child.v1"
             if batch.plan is not None:
+                if batch.plan.steps[index].agent_type == "writer":
+                    child_name = "orbit.research.writer.v1"
+                    assignment = assignment.model_copy(
+                        update={
+                            "prior_goals": {
+                                dep: batch.plan.steps[indices[dep]].task.goal
+                                for dep in batch.plan.steps[index].depends_on
+                            }
+                        }
+                    )
                 prior = {
                     dep: await asyncio.shield(children[indices[dep]])
                     for dep in batch.plan.steps[index].depends_on
                 }
                 assignment = assignment.model_copy(update={"prior_results": prior})
-            return await workflow.execute_child_workflow(
-                ResearchChild.run,
+            result: ResearchResult = await workflow.execute_child_workflow(
+                child_name,
                 assignment,
+                result_type=ResearchResult,
                 id=f"{workflow.info().run_id}/research/{index}",
                 execution_timeout=timedelta(
                     milliseconds=assignment.budget.wall_time_ms
                 ),
                 cancellation_type=workflow.ChildWorkflowCancellationType.WAIT_CANCELLATION_COMPLETED,
             )
+            return result
 
         for index, assignment in enumerate(batch.assignments):
             children.append(asyncio.create_task(dispatch(index, assignment)))

@@ -15,6 +15,7 @@ from orbit_workflows.research import (
     ResearchChild,
     ResearchResult,
     ResearchSupervisor,
+    ResearchWriter,
 )
 from pydantic import HttpUrl
 from temporalio import activity
@@ -52,7 +53,29 @@ async def verify() -> None:
             plan = Plan(
                 steps=[
                     PlanStep(id=str(i), agent_type="research", task=request.task)
-                    for i in range(3)
+                    for i in range(5)
+                ]
+            )
+        if request.task.goal in ("Compare programmes", "Missing evidence"):
+            schools = ["north", "south", "west"]
+            plan = Plan(
+                steps=[
+                    PlanStep(
+                        id="report",
+                        agent_type="writer",
+                        task=request.task,
+                        depends_on=schools
+                        if request.task.goal == "Compare programmes"
+                        else [],
+                    ),
+                    *[
+                        PlanStep(
+                            id=name,
+                            agent_type="research",
+                            task=request.task.model_copy(update={"goal": name}),
+                        )
+                        for name in schools
+                    ],
                 ]
             )
         return UpdatePlan(kind="update_plan", plan=plan).model_dump_json()
@@ -117,6 +140,14 @@ async def verify() -> None:
                 assert list(assignment.prior_results) == ["search"]
                 return assignment.prior_results["search"]
             assert not assignment.prior_results
+            if assignment.task.goal in ("north", "south", "west"):
+                name = assignment.task.goal
+                finding = Finding(
+                    claim="Unverified paraphrase",
+                    source=HttpUrl(f"https://example.org/{name}"),
+                    excerpt=f"{name} application deadline is 1 May.",
+                )
+                return ResearchResult(findings=[finding, finding])
             return ResearchResult(
                 findings=[
                     Finding(
@@ -128,9 +159,11 @@ async def verify() -> None:
             )
 
         allocation = WorkflowBudget(
-            steps=1, tokens=0, cost_microusd=0, tool_calls=0, wall_time_ms=30000
+            steps=1, tokens=0, cost_microusd=0, tool_calls=1, wall_time_ms=30000
         )
-        total = allocation.model_copy(update={"steps": 3, "wall_time_ms": 120000})
+        total = allocation.model_copy(
+            update={"steps": 5, "tool_calls": 3, "wall_time_ms": 120000}
+        )
         routed = create_app(
             env.client,
             queue=queue,
@@ -142,7 +175,12 @@ async def verify() -> None:
             Worker(
                 env.client,
                 task_queue=queue,
-                workflows=[PlanningWorkflow, ResearchSupervisor, ResearchChild],
+                workflows=[
+                    PlanningWorkflow,
+                    ResearchSupervisor,
+                    ResearchChild,
+                    ResearchWriter,
+                ],
                 activities=[decide],
             ),
             Worker(env.client, task_queue=f"{queue}-sources", activities=[collect]),
@@ -153,8 +191,11 @@ async def verify() -> None:
             for goal, expected in (
                 ("Unsupported specialist", "failed"),
                 ("Over budget", "failed"),
+                ("Missing evidence", "failed"),
                 ("Compare sources", "researched"),
+                ("Compare programmes", "researched"),
             ):
+                collected.clear()
                 response = await http.post(
                     "/v1/tasks",
                     headers={"Idempotency-Key": str(uuid4())},
@@ -169,6 +210,30 @@ async def verify() -> None:
                 assert final["status"] == expected
                 if expected == "failed":
                     assert not collected
+                elif goal == "Compare programmes":
+                    assert sorted(collected) == ["north", "south", "west"]
+                    report = final["planning_result"]["research"]
+                    written = report["sections"][0]
+                    document = written["document"]
+                    assert document["title"] == goal and len(written["findings"]) == 3
+                    assert report["reserved"]["steps"] == 4
+                    assert report["reserved"]["tool_calls"] == 3
+                    assert len(document["sources"]) == len(document["evidence"]) == 3
+                    for section in document["evidence"]:
+                        name = section["step_id"]
+                        assert section["goal"] == name and len(section["passages"]) == 1
+                        passage = section["passages"][0]
+                        assert (
+                            passage["excerpt"]
+                            == f"{name} application deadline is 1 May."
+                        )
+                        assert (
+                            document["sources"][passage["source_number"] - 1]
+                            == f"https://example.org/{name}"
+                        )
+                    assert all(
+                        item["claim"] == item["excerpt"] for item in written["findings"]
+                    )
                 else:
                     assert collected == [
                         "Compare sources",
