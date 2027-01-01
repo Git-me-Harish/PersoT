@@ -8,6 +8,7 @@ from typing import Literal, TypeVar
 from uuid import UUID, uuid4
 
 from redis.asyncio import Redis
+from redis.commands.core import AsyncScript
 
 Priority = Literal["background", "interactive"]
 T = TypeVar("T")
@@ -43,7 +44,14 @@ class DeviceLease:
 
 class DeviceLeases:
     def __init__(self, client: Redis) -> None:
-        self.client = client
+        self._acquire = client.register_script(_ACQUIRE)
+        self._renew = client.register_script(
+            _IF_CURRENT + "return redis.call('PEXPIRE', KEYS[1], ARGV[3])"
+        )
+        self._release = client.register_script(
+            _IF_CURRENT + "return redis.call('DEL', KEYS[1])"
+        )
+        self._valid = client.register_script(_IF_CURRENT + "return 1")
 
     @staticmethod
     def _key(resource: UUID) -> str:
@@ -61,41 +69,30 @@ class DeviceLeases:
         if priority not in ("interactive", "background"):
             raise ValueError("Unknown device priority")
         key = self._key(resource)
-        token = await self.client.execute_command(
-            "EVAL",
-            _ACQUIRE,
-            2,
-            key,
-            key + ":sequence",
-            str(owner),
-            priority,
-            self._ttl(ttl_ms),
+        token = await self._acquire(
+            keys=[key, key + ":sequence"],
+            args=[str(owner), priority, self._ttl(ttl_ms)],
         )
         return DeviceLease(resource, owner, int(token)) if token is not None else None
 
-    async def _current(self, lease: DeviceLease, action: str, *args: int) -> bool:
+    async def _current(
+        self, lease: DeviceLease, action: AsyncScript, *args: int
+    ) -> bool:
         return bool(
-            await self.client.execute_command(
-                "EVAL",
-                _IF_CURRENT + action,
-                1,
-                self._key(lease.resource),
-                str(lease.owner),
-                str(lease.token),
-                *args,
+            await action(
+                keys=[self._key(lease.resource)],
+                args=[str(lease.owner), str(lease.token), *args],
             )
         )
 
     async def renew(self, lease: DeviceLease, ttl_ms: int) -> bool:
-        return await self._current(
-            lease, "return redis.call('PEXPIRE', KEYS[1], ARGV[3])", self._ttl(ttl_ms)
-        )
+        return await self._current(lease, self._renew, self._ttl(ttl_ms))
 
     async def release(self, lease: DeviceLease) -> bool:
-        return await self._current(lease, "return redis.call('DEL', KEYS[1])")
+        return await self._current(lease, self._release)
 
     async def valid(self, lease: DeviceLease) -> bool:
-        return await self._current(lease, "return 1")
+        return await self._current(lease, self._valid)
 
     @asynccontextmanager
     async def hold(
