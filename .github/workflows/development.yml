@@ -39,6 +39,7 @@ jobs:
           bash evals/approval-ledger.sh
           export ORBIT_TEST_DB_DSN="postgresql://orbit:$ORBIT_DEV_DB_PASSWORD@localhost/orbit"
           uv run --locked python evals/episodic_memory.py
+          uv run --locked python evals/semantic_memory.py
           uv run --locked pytest -q tests/test_approvals.py
           export ORBIT_EVAL_TRACE_DIR="$RUNNER_TEMP/approval-traces"
           uv run --locked python evals/write_recovery.py

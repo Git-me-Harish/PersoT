@@ -10,6 +10,7 @@ from uuid import UUID
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
 from orbit_gateway.memory import EpisodeStore
+from orbit_gateway.semantic import SemanticStore
 from orbit_gateway.server import Gateway
 
 from .registry import SpecialistRegistry
@@ -22,9 +23,13 @@ def memory_endpoint(
     if route is None:
         raise ValueError("Unknown specialist")
     namespaces = frozenset(route.memory.read)
-    tool = store.search_tool(task, namespaces)
+    tools = [
+        store.search_tool(task, namespaces),
+        SemanticStore(store.conninfo).search_tool(namespaces),
+    ]
     return Gateway(
-        [tool], {agent: frozenset({tool.name}) if namespaces else frozenset()}
+        tools,
+        {agent: frozenset(tool.name for tool in tools) if namespaces else frozenset()},
     ).for_agent(agent)
 
 
