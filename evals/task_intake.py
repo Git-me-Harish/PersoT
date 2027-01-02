@@ -34,7 +34,10 @@ async def verify(route_root: Path) -> None:
     async def decide(request: PlannerRequest) -> str:
         nonlocal invocations
         invocations += 1
-        assert request.max_tokens == 0 and request.max_cost_microusd == 0
+        if request.specialists is None:
+            assert request.max_tokens == 0 and request.max_cost_microusd == 0
+        else:
+            assert request.max_tokens == 10000 and request.max_cost_microusd == 20000
         plan = Plan(
             steps=[PlanStep(id="search", agent_type="research", task=request.task)]
         )
@@ -187,7 +190,12 @@ async def verify(route_root: Path) -> None:
             env.client,
             specialist_directory=route_root,
             queue=queue,
-            task_budget=total,
+            task_budget=total.model_copy(
+                update={"tokens": 10000, "cost_microusd": 20000}
+            ),
+            planner_queue=f"{queue}-model",
+            planner_tokens_per_call=10000,
+            planner_cost_microusd_per_call=20000,
             research_allocation=allocation,
             collection_queue=f"{queue}-sources",
         )
@@ -215,8 +223,8 @@ async def verify(route_root: Path) -> None:
                     ResearchChild,
                     ResearchWriter,
                 ],
-                activities=[decide],
             ),
+            Worker(env.client, task_queue=f"{queue}-model", activities=[decide]),
             Worker(env.client, task_queue=f"{queue}-sources", activities=[collect]),
             AsyncClient(
                 transport=ASGITransport(app=routed), base_url="http://localhost"

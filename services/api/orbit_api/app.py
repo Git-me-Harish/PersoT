@@ -67,6 +67,9 @@ def create_app(
     queue: str = "orbit-planning",
     tracer: trace.Tracer | None = None,
     task_budget: WorkflowBudget = DEV_BUDGET,
+    planner_tokens_per_call: int = 0,
+    planner_queue: str | None = None,
+    planner_cost_microusd_per_call: int = 0,
     research_allocation: WorkflowBudget | None = None,
     collection_queue: str | None = None,
     specialist_directory: Path | None = None,
@@ -126,8 +129,9 @@ def create_app(
             research_allocation=research_allocation,
             collection_queue=collection_queue,
             routes=registry.snapshot() if registry else None,
-            max_tokens_per_call=0,
-            max_cost_microusd_per_call=0,
+            max_tokens_per_call=planner_tokens_per_call,
+            planner_queue=planner_queue,
+            max_cost_microusd_per_call=planner_cost_microusd_per_call,
         )
         with intake_tracer.start_as_current_span(
             "orbit.task.submit",

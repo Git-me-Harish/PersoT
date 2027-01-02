@@ -572,6 +572,7 @@ name = "orbit-api"
 version = "0.1.0"
 source = { editable = "services/api" }
 dependencies = [
+    { name = "anthropic" },
     { name = "fastapi" },
     { name = "httpx2" },
     { name = "mcp" },
@@ -589,6 +590,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "anthropic", specifier = ">=2.23,<3" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "httpx2", specifier = ">=2.18,<3" },
     { name = "mcp", specifier = ">=2.4,<3" },

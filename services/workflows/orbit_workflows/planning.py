@@ -28,6 +28,7 @@ class PlanningInput(BaseModel):
     budget: WorkflowBudget
     max_tokens_per_call: Count
     max_cost_microusd_per_call: Count
+    planner_queue: NonBlank | None = None
     research_allocation: WorkflowBudget | None = None
     routes: Routes | None = None
     collection_queue: NonBlank | None = None
@@ -40,6 +41,7 @@ class Exchange(BaseModel):
 
 class PlannerRequest(BaseModel):
     task: TaskSpec
+    specialists: list[str] | None = None
     exchanges: list[Exchange]
     max_tokens: Count
     max_cost_microusd: Count
@@ -110,6 +112,7 @@ class PlanningWorkflow:
                 ) from exc
             request = PlannerRequest(
                 task=inputs.task,
+                specialists=sorted(inputs.routes) if inputs.routes is not None else None,
                 exchanges=exchanges,
                 max_tokens=inputs.max_tokens_per_call,
                 max_cost_microusd=inputs.max_cost_microusd_per_call,
@@ -117,6 +120,7 @@ class PlanningWorkflow:
             raw = await workflow.execute_activity(
                 "orbit.planner.decide.v1",
                 request,
+                task_queue=inputs.planner_queue,
                 result_type=str,
                 schedule_to_close_timeout=left,
                 retry_policy=RetryPolicy(maximum_attempts=1),
