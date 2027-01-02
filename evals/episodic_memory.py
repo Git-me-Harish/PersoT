@@ -68,7 +68,11 @@ async def verify(root: Path) -> None:
         encoding="utf-8",
     )
     async with Client(memory_endpoint(store, registry, task, "research")) as client:
-        (tool,) = (await client.list_tools()).tools
+        tool = next(
+            item
+            for item in (await client.list_tools()).tools
+            if item.name == "memory.search_episodes"
+        )
         denied = await client.call_tool(
             tool.name, {"text": "deadline", "namespace": "travel"}
         )
